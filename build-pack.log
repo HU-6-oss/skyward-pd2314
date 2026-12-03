@@ -1,0 +1,76 @@
+   Compiling skyward-block v0.5.1 (C:\Users\Administrator\Downloads\WorkBuddy\2026-12-03-22-52-18\skyward\crates\skyward-block)
+   Compiling zstd-safe v8.2.0
+   Compiling zstd-sys v2.1.2+zstd.1.5.7
+   Compiling rustls v0.23.46
+   Compiling binrw v0.15.2
+   Compiling liblzma-sys v0.4.9
+   Compiling lz4-sys v1.11.1+lz4-1.10.0
+   Compiling liblzma v0.4.9
+error[E0433]: cannot find `unix` in `os`
+ --> crates\skyward-block\src\mount.rs:3:14
+  |
+3 | use std::os::unix::ffi::OsStrExt;
+  |              ^^^^ could not find `unix` in `os`
+  |
+note: found an item that was configured out
+ --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/std\src\os\mod.rs:49:4
+  |
+  = note: the item is gated behind the `unix` feature
+
+error[E0425]: cannot find function `sysconf` in crate `libc`
+   --> crates\skyward-block\src\erase.rs:154:20
+    |
+154 |     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
+    |                    ^^^^^^^ not found in `libc`
+    |
+note: similarly named function `sscanf` defined here
+   --> C:\Users\Administrator\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\libc-0.2.191\src\windows\mod.rs:288:13
+    |
+288 |             pub fn sscanf(buffer: *const c_char, format: *const c_char, ...) -> c_int;
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a function with a similar name exists
+    |
+154 -     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
+154 +     unsafe { libc::sscanf(libc::_SC_PAGESIZE) as u64 }
+    |
+
+error[E0425]: cannot find value `_SC_PAGESIZE` in crate `libc`
+   --> crates\skyward-block\src\erase.rs:154:34
+    |
+154 |     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as u64 }
+    |                                  ^^^^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find type `statvfs` in crate `libc`
+   --> crates\skyward-block\src\mount.rs:127:45
+    |
+127 | fn statvfs(path: &Path) -> io::Result<libc::statvfs> {
+    |                                             ^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find type `statvfs` in crate `libc`
+   --> crates\skyward-block\src\mount.rs:129:22
+    |
+129 |     let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    |                      ^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find function `statvfs` in crate `libc`
+   --> crates\skyward-block\src\mount.rs:130:23
+    |
+130 |     if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+    |                       ^^^^^^^ not found in `libc`
+
+   Compiling zstd v0.14.3
+error[E0599]: no method named `as_bytes` found for reference `&OsStr` in the current scope
+   --> crates\skyward-block\src\mount.rs:128:43
+    |
+128 |     let c = CString::new(path.as_os_str().as_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    |                                           ^^^^^^^^
+    |
+help: there is a method `as_encoded_bytes` with a similar name
+    |
+128 |     let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    |                                              ++++++++
+
+Some errors have detailed explanations: E0425, E0433, E0599.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `skyward-block` (lib) due to 7 previous errors
+warning: build failed, waiting for other jobs to finish...

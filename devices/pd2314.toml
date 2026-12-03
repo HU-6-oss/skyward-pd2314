@@ -123,10 +123,11 @@ logs = [
 #   同时要用 [[owners]] 把 /sys/class/vts/vivo_ts/** 交给 system（见 init.recovery.touch.rc）。
 #
 # [haptics]
-#   驱动是 vivo_haptic_core.ko + aw8697.ko（AWINIC LRA）。
-#   共振频率文件路径待确认（shell 读 /sys/class/leds/vibrator/ 被 SELinux 挡住）。
-#   resonance = "/sys/class/leds/vibrator/f0"
-#   strength = { lightest = 0.5, strongest = 1.0 }
+#   驱动是 vivo_haptic_core.ko + aw8697.ko（AWINIC LRA），节点是
+#   /sys/class/leds/vibrator/{activate,duration,brightness,f0}，f0 = 1714（171.4Hz）。
+#   但七个 event 设备的 capabilities/ff 全是 0，没有任何 force-feedback 设备，
+#   而 Skyward 的振动只走 FF；所以现在写 [haptics] 也不会响，
+#   除非改成直接写 activate/duration（要另写代码）。
 #
 # [stock]
 #   vivo 不提供 payload.bin 形式的完整包，Skyward 的 `skyward-pack stock`
