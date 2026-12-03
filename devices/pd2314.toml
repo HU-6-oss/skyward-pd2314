@@ -1,0 +1,135 @@
+# Skyward 设备配置：iQOO Z8（vivo PD2314 / V2314A，联发科 MT6895 天玑 8200）
+#
+# 与其它机型的关键差别：这台机器没有 recovery 分区。
+# 原厂 recovery 的 ramdisk 是 vendor_boot 里唯一的一段（fragment type = recovery），
+# 所以"刷 recovery"实际是刷 vendor_boot。见 docs/PD2314-移植笔记.md。
+
+[device]
+codename = "pd2314"
+brand = "iQOO"
+model = "iQOO Z8"
+ab = true
+soc = { hans = "联发科 天玑 8200", hant = "聯發科 天璣 8200", en = "MediaTek Dimensity 8200" }
+# ro.vivo.build.version = PD2314C_A_14.1.16.0.W10
+os_version_prop = "ro.vivo.build.version"
+
+[display]
+width = 1080
+height = 2388
+density = 480
+diagonal = 6.64
+# dumpsys display 里 RoundedCorners 给的是 88。
+corner_radius = 88
+
+[modules]
+# 这台机器的模块全在原厂 recovery ramdisk 的 lib/modules 里（含 vivo_ts.ko 触摸、
+# wlan_drv_gen4m_6895.ko 等），由 init 按 lib/modules/modules.load.recovery 先行加载，
+# 因此这里不需要再 load 什么。
+sources = ["vendor_boot"]
+load = []
+
+[partitions]
+# persist：Trustonic TEE 的 mcRegistry 在 /mnt/vendor/persist/mcRegistry。
+# nvdata / nvcfg：基带与 WLAN 的校准数据和 MAC，wifi 驱动起来前要挂上。
+mounted = ["persist", "nvdata", "nvcfg"]
+
+# ---------------------------------------------------------------------------
+# 以下为"解密 data 分区"需要的手机自己的服务，顺序不能乱。
+# 依据：原厂 recovery ramdisk 里的 init.recovery.platform.rc。
+# 全部待真机验证（见移植笔记"待办"）。
+# ---------------------------------------------------------------------------
+
+# 1) Trustonic TEE 守护进程。必须先跑起来，keymint / gatekeeper 才有 TEE 可用。
+#    -r 后面那串 .drbin 是原厂 rc 里逐个列出的，见 init.recovery.platform.rc:123。
+[[service]]
+path = "/vendor/bin/mcDriverDaemon"
+args = [
+  "--P1", "/mnt/vendor/persist/mcRegistry",
+  "-r", "/vendor/app/mcRegistry/06090000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/020f0000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/05120000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/030b0000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/03100000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/030c0000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/40188311faf343488db888ad39496f9a.drbin",
+  "-r", "/vendor/app/mcRegistry/090b0000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/07060000000000000000000000007169.drbin",
+  "-r", "/vendor/app/mcRegistry/07407000000000000000000000000000.drbin",
+  "-r", "/vendor/app/mcRegistry/5020170115e016302017012521300000.drbin",
+]
+groups = ["root"]
+
+# 2) keymint（Android 12 的 keymaster 后继），Trustonic 实现。
+[[service]]
+path = "/vendor/bin/hw/android.hardware.security.keymint@2.0-service.trustonic"
+groups = ["root", "drmrpc"]
+ready_service = "android.hardware.security.keymint.IKeyMintDevice/default"
+
+# 3) gatekeeper，用户凭证（图案/密码）校验，解 FBE 的 key 靠它。
+#    这是老式 HIDL 服务，用 ready_hardware_service（先接口、后实例）。
+[[service]]
+path = "/vendor/bin/android.hardware.gatekeeper@1.0-service"
+groups = ["root"]
+ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
+
+# ---------------------------------------------------------------------------
+# WLAN：联发科 connac2x（conninfra + wmt_chrdev_wifi + wlan_drv_gen4m）
+# 依据：init.recovery.wifi.rc
+# ---------------------------------------------------------------------------
+[wlan]
+modules = ["conninfra", "wmt_chrdev_wifi_connac2", "wlan_drv_gen4m_6895"]
+# 原厂 recovery 里是 `write /dev/wmtWifi 1` 给芯片上电。
+writes = [{ path = "/dev/wmtWifi", value = "1" }]
+interface = "wlan0"
+supplicant = "/vendor/bin/wpa_supplicant"
+libraries = ["/vendor/lib64", "/system/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+# 原厂系统判断"这个网通不通"用的就是这一页。
+probe = "http://wifi.vivo.com.cn/generate_204"
+
+# ---------------------------------------------------------------------------
+# 备份：MTK 的 IMEI/校准在 nvdata、nvram、nvcfg；persist 放 TEE 与传感器校准；
+# protect1/protect2 是工厂区，proinfo 是机型信息。
+# ---------------------------------------------------------------------------
+[backup]
+efs = ["nvdata", "nvram", "nvcfg", "persist", "protect1", "protect2", "proinfo"]
+# TEE 自己的存储、指纹和面容模板，旧副本写回去打不开。
+data_skipped = ["vendor/mcRegistry", "vendor/fingerprint", "vendor/faceunlock"]
+
+# ---------------------------------------------------------------------------
+# 清除数据时要清掉的日志目录（vivo + MTK）。
+# 待 root 后核对 /data 实际目录再补全。
+# ---------------------------------------------------------------------------
+[wipe]
+logs = [
+  "/data/aee_exp",
+  "/data/mtklog",
+  "/data/vendor/log",
+  "/data/vendor/connsyslog",
+  "/data/vendor/md_mon",
+  "/data/vendor/camera_dump",
+  "/data/vendor/tombstones",
+  "/data/vendor/ramdump",
+]
+
+# ---------------------------------------------------------------------------
+# 待办（需要真机 root 或首次启动后实测）：
+#
+# [touch]
+#   原厂 recovery 靠 /system/bin/vts_app_recovery 刷触摸固件并设置属性，
+#   由 init.recovery.touch.rc 里的 touchupdate / touchaddpanel / touch_property-set
+#   三个 oneshot 服务完成。若 Skyward 里触摸不工作，再把它们加成 [[service]]：
+#   path = "/system/bin/vts_app_recovery", args = ["--update"] / ["--addpanel"] / ["--property-set"]
+#   同时要用 [[owners]] 把 /sys/class/vts/vivo_ts/** 交给 system（见 init.recovery.touch.rc）。
+#
+# [haptics]
+#   驱动是 vivo_haptic_core.ko + aw8697.ko（AWINIC LRA）。
+#   共振频率文件路径待确认（shell 读 /sys/class/leds/vibrator/ 被 SELinux 挡住）。
+#   resonance = "/sys/class/leds/vibrator/f0"
+#   strength = { lightest = 0.5, strongest = 1.0 }
+#
+# [stock]
+#   vivo 不提供 payload.bin 形式的完整包，Skyward 的 `skyward-pack stock`
+#   （从包里的 recovery 分区取镜像）对这台机器不适用；
+#   原厂镜像是桌面上那份线刷包里的 vendor_boot.img。
+#   需要给 skyward-pack 增加 vendor_boot 模式后才谈得上配置 [stock]。

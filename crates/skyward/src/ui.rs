@@ -93,17 +93,18 @@ struct Backlight {
 impl Backlight {
     fn open() -> Result<Self> {
         let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
-            .context("read /sys/class/backlight")?
-            .map(|e| e.map(|e| e.path()))
-            .collect::<std::io::Result<_>>()?;
+            .map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+            .unwrap_or_default();
         dirs.sort();
         // Qualcomm panels expose panel0-backlight; take it when present.
-        let dir = dirs
-            .iter()
-            .find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight"))
-            .or(dirs.first())
-            .ok_or_else(|| anyhow!("no backlight device"))?
-            .clone();
+        let class = dirs.iter().find(|d| d.file_name().is_some_and(|n| n == "panel0-backlight")).or(dirs.first()).cloned();
+        // A panel driven by MediaTek's display driver keeps its light as an
+        // LED under /sys/class/leds, with no backlight device at all, and no
+        // high brightness mode for the slider to leave out.
+        let (dir, normal) = match class {
+            Some(dir) => (dir, true),
+            None => (led_light()?, false),
+        };
         let read = |name: &str| -> Result<u32> {
             fs::read_to_string(dir.join(name))
                 .with_context(|| format!("read {}/{name}", dir.display()))?
@@ -111,7 +112,8 @@ impl Backlight {
                 .parse()
                 .with_context(|| format!("parse {name}"))
         };
-        let top = normal_max(read("max_brightness")?)?;
+        let max = read("max_brightness")?;
+        let top = if normal { normal_max(max)? } else { max };
         let level = read("brightness")?;
         Ok(Backlight { path: dir.join("brightness"), top, level })
     }
@@ -127,6 +129,21 @@ impl Backlight {
         }
         Ok(())
     }
+}
+
+/// The LED a MediaTek panel's light is under: the first whose folder holds a
+/// brightness of its own, the panel's own LED before any other.
+fn led_light() -> Result<PathBuf> {
+    let mut lights: Vec<PathBuf> = fs::read_dir("/sys/class/leds")
+        .context("read /sys/class/leds")?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            (name.contains("lcd") || name.contains("backlight")) && path.join("brightness").exists()
+        })
+        .collect();
+    lights.sort();
+    lights.into_iter().next().ok_or_else(|| anyhow!("no backlight device"))
 }
 
 /// How a panel's node in the device tree may give its normal maximum: the
@@ -150,7 +167,10 @@ const NORMAL_MAX: [(&str, &str); 3] = [
 /// display driver booted with gives that maximum in the device tree.
 fn normal_max(max: u32) -> Result<u32> {
     let param = "/sys/module/msm_drm/parameters/dsi_display0";
-    let boot = fs::read_to_string(param).with_context(|| format!("read {param}"))?;
+    // A panel whose driver is not Qualcomm's keeps no high brightness mode and
+    // no device tree node to say where one starts: the whole range is the
+    // slider's, as the panel's driver reports it.
+    let Ok(boot) = fs::read_to_string(param) else { return Ok(max) };
     // The panel's node, then its configuration after a colon, as in
     // "qcom,mdss_dsi_m1_42_02_0a_dsc_cmd:"; the driver takes no name
     // without the colon either.

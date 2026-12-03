@@ -9,7 +9,67 @@ use std::path::{Path, PathBuf};
 mod avb;
 mod described;
 
-use skyward_bootimg::{BootImage, Ramdisk};
+use skyward_bootimg::{BootImage, VendorBootImage, Ramdisk};
+
+/// The device's own image the recovery is built on: a `recovery` partition
+/// on phones that have one, a `vendor_boot` image on phones that carry the
+/// recovery ramdisk in theirs.
+enum Stock {
+    Boot(BootImage),
+    Vendor(VendorBootImage),
+}
+
+impl Stock {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        if VendorBootImage::is_vendor_boot(bytes) {
+            let image = VendorBootImage::parse(bytes)?;
+            skyward_bootimg::only_recovery_fragment(&image)?;
+            Ok(Stock::Vendor(image))
+        } else {
+            Ok(Stock::Boot(BootImage::parse(bytes)?))
+        }
+    }
+
+    fn ramdisk(&self) -> &[u8] {
+        match self {
+            Stock::Boot(image) => &image.ramdisk,
+            Stock::Vendor(image) => &image.ramdisk,
+        }
+    }
+
+    fn with_ramdisk(&self, ramdisk: Vec<u8>) -> Self {
+        match self {
+            Stock::Boot(image) => {
+                let mut image = BootImage { header: image.header.clone(), kernel: image.kernel.clone(), ramdisk };
+                image.header.ramdisk_size = 0;
+                Stock::Boot(image)
+            }
+            Stock::Vendor(image) => Stock::Vendor(image.with_ramdisk(ramdisk)),
+        }
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>> {
+        match self {
+            Stock::Boot(image) => image.to_bytes(),
+            Stock::Vendor(image) => image.to_bytes(),
+        }
+    }
+
+    /// The partition the image fills, which its footer names.
+    fn partition(&self) -> &'static str {
+        match self {
+            Stock::Boot(_) => "recovery",
+            Stock::Vendor(_) => "vendor_boot",
+        }
+    }
+
+    fn kernel_len(&self) -> usize {
+        match self {
+            Stock::Boot(image) => image.kernel.len(),
+            Stock::Vendor(_) => 0,
+        }
+    }
+}
 
 /// Builds Skyward recovery images from a device's own stock images.
 #[derive(Parser)]
@@ -44,8 +104,11 @@ enum Cmd {
     /// service becomes Skyward. The image fills the whole partition and ends
     /// in an unsigned AVB footer of its own.
     Recovery {
-        /// The device's stock recovery image: the whole partition, as the
-        /// phone or a full update package holds it, ending in its AVB footer.
+        /// The device's stock recovery image: the whole recovery partition
+        /// as the phone or a full update package holds it, or, on a phone
+        /// with no recovery partition, its whole vendor_boot image, whose
+        /// ramdisk is the recovery the phone runs. Either ends in its AVB
+        /// footer.
         #[arg(long)]
         stock: PathBuf,
         /// Skyward built for the device (aarch64-linux-android).
@@ -118,17 +181,18 @@ fn main() -> Result<()> {
         Cmd::Repack { image, out } => {
             let mut img = BootImage::read(&image)?;
             img.ramdisk = Ramdisk::decode(&img.ramdisk)?.encode()?;
-            write(&out, &img, &img.to_bytes()?)
+            write(&out, img.kernel.len(), img.ramdisk.len(), &img.to_bytes()?)
         }
         Cmd::Boot { kernel, ramdisk, out } => {
             let mut img = BootImage::read(&ramdisk)?;
             img.kernel = BootImage::read(&kernel)?.kernel;
-            write(&out, &img, &img.to_bytes()?)
+            write(&out, img.kernel.len(), img.ramdisk.len(), &img.to_bytes()?)
         }
         Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
             let size = partition_size(&stock)?;
-            let mut img = BootImage::read(&stock)?;
-            let mut rd = Ramdisk::decode(&img.ramdisk)?;
+            let bytes = std::fs::read(&stock).with_context(|| format!("read {}", stock.display()))?;
+            let img = Stock::parse(&bytes).with_context(|| format!("read {}", stock.display()))?;
+            let mut rd = Ramdisk::decode(img.ramdisk())?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
             if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
@@ -168,9 +232,9 @@ fn main() -> Result<()> {
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
-            img.ramdisk = rd.encode()?;
-            let bytes = img.to_bytes()?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?)
+            let image = img.with_ramdisk(rd.encode()?);
+            let bytes = image.to_bytes()?;
+            write(&out, image.kernel_len(), image.ramdisk().len(), &avb::footed(&bytes, image.partition(), size, &Sha256::digest(&bytes))?)
         }
         Cmd::Stock { config, out } => {
             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
@@ -231,7 +295,7 @@ fn partition_size(stock: &Path) -> Result<usize> {
     }
     ensure!(
         &magic == b"AVBf",
-        "{} does not end in an AVB footer; give the whole recovery partition, as the phone or a full update package holds it",
+        "{} does not end in an AVB footer; give the whole recovery or vendor_boot partition, as the phone or a full update package holds it",
         stock.display()
     );
     Ok(usize::try_from(size)?)
@@ -268,15 +332,9 @@ fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
 }
 
 /// Write `bytes`, the image `img` makes, to `out`.
-fn write(out: &Path, img: &BootImage, bytes: &[u8]) -> Result<()> {
+fn write(out: &Path, kernel: usize, ramdisk: usize, bytes: &[u8]) -> Result<()> {
     std::fs::write(out, bytes).with_context(|| format!("write {}", out.display()))?;
-    println!(
-        "wrote {} ({} bytes kernel, {} bytes ramdisk, {} bytes in all)",
-        out.display(),
-        img.kernel.len(),
-        img.ramdisk.len(),
-        bytes.len()
-    );
+    println!("wrote {} ({kernel} bytes kernel, {ramdisk} bytes ramdisk, {} bytes in all)", out.display(), bytes.len());
     Ok(())
 }
 

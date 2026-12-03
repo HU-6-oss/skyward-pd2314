@@ -230,6 +230,10 @@ impl Inputs {
     /// power, volume or back key as buttons. A panel taken in is told what
     /// the device description writes to the touchscreen.
     fn scan(&mut self) -> Result<()> {
+        // A vivo phone may expose a second direct multitouch device, such as
+        // the fingerprint area. Its panel's own driver is named vivo_ts: wait
+        // for that driver rather than taking whichever node came first.
+        let vivo_touch = fs::read_to_string("/proc/bus/input/devices").is_ok_and(|devices| devices.contains("Name=\"vivo_ts\""));
         for (path, dev) in evdev::raw_stream::enumerate() {
             if !self.seen.insert(path.clone()) {
                 continue;
@@ -240,7 +244,7 @@ impl Inputs {
                 .is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y));
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
             eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
-            if direct && mt && self.panel.is_none() {
+            if direct && mt && self.panel.is_none() && (!vivo_touch || dev.name() == Some("vivo_ts")) {
                 self.wakeful.add(dev.as_raw_fd())?;
                 self.panel = Some(Panel::new(path, dev)?);
                 for w in &self.touch_writes {
