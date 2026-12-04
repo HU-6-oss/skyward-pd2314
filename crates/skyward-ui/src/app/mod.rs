@@ -1521,9 +1521,10 @@ impl App {
         fx
     }
 
-    /// Whether the About page's field is on screen, moving.
+    /// Whether the About page's field is on screen, moving. A still field
+    /// never moves, and never asks for a frame.
     fn glowing(&self) -> bool {
-        self.glow.is_some() && self.display_on && self.top().1 < self.theme().m.dp(ABOUT_FIELD_DP)
+        self.glow.as_ref().is_some_and(|g| !g.look().still) && self.display_on && self.top().1 < self.theme().m.dp(ABOUT_FIELD_DP)
     }
 
     /// Whether the bar's title and the bar belong over the rendered page

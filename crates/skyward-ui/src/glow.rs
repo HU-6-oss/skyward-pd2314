@@ -22,6 +22,9 @@ pub struct Glow {
     pub pace: f32,
     /// Three colour sets, RGBA per disc; the second is where it starts.
     pub colors: [[[f32; 4]; 4]; 3],
+    /// Whether the field is one colour, still: no discs, no noise, no
+    /// changes, and nothing to redraw.
+    pub still: bool,
     /// How the wordmark is inked from the field under it.
     pub ink: Ink,
 }
@@ -43,20 +46,23 @@ pub struct Ink {
 /// Disc centres shared by both themes.
 const DISCS: [(f32, f32, f32); 4] = [(0.8, 0.2, 1.0), (0.8, 0.9, 1.0), (0.2, 0.9, 1.0), (0.2, 0.2, 1.0)];
 
+/// The pink the About page's background is, flat.
+pub const PINK: [f32; 4] = [0.937, 0.792, 0.875, 1.0];
+
 pub const LIGHT: Glow = Glow {
     discs: DISCS,
-    wander: 0.3,
-    noise: 1.5,
-    drain: 0.2,
-    lift: 0.1,
-    period: 11.0,
-    rush: 1.6,
-    pace: 1.05,
-    colors: [
-        [[1.0, 0.9, 0.94, 1.0], [1.0, 0.84, 0.89, 1.0], [0.97, 0.73, 0.82, 1.0], [0.64, 0.65, 0.98, 1.0]],
-        [[0.58, 0.74, 1.0, 1.0], [1.0, 0.9, 0.93, 1.0], [0.74, 0.76, 1.0, 1.0], [0.97, 0.77, 0.84, 1.0]],
-        [[0.98, 0.86, 0.9, 1.0], [0.6, 0.73, 0.98, 1.0], [0.92, 0.93, 1.0, 1.0], [0.56, 0.69, 1.0, 1.0]],
-    ],
+    wander: 0.0,
+    noise: 0.0,
+    drain: 0.0,
+    lift: 0.0,
+    period: 1.0e9,
+    rush: 1.0,
+    pace: 1.0,
+    // The field is one pink, all over: the moving one was pale enough that
+    // where its discs met it came out white, and a phone is no place to
+    // watch a colour wash in and out.
+    still: true,
+    colors: [[PINK; 4]; 3],
     ink: Ink { tone: (74.0 / 255.0, 0.8), dodge: false, linear_light: (79.0 / 255.0, 1.0), floor: 59.0, rise: 0.18 },
 };
 
@@ -74,6 +80,7 @@ pub const DARK: Glow = Glow {
         [[0.07, 0.15, 0.79, 0.5], [0.62, 0.21, 0.67, 0.5], [0.06, 0.25, 0.84, 0.5], [0.0, 0.2, 0.78, 0.5]],
         [[0.58, 0.3, 0.74, 0.4], [0.27, 0.18, 0.6, 0.5], [0.66, 0.26, 0.62, 0.5], [0.12, 0.16, 0.7, 0.6]],
     ],
+    still: false,
     ink: Ink { tone: (161.0 / 255.0, 0.9), dodge: true, linear_light: (230.0 / 255.0, 0.3), floor: 59.0, rise: 0.18 },
 };
 
@@ -234,7 +241,12 @@ pub fn sample(clock: &GlowClock, w: usize, h: usize, cell: usize, top: f32, bg: 
     for (j, line) in rgb.chunks_exact_mut(cols).enumerate() {
         for (i, px) in line.iter_mut().enumerate() {
             let (u, v) = (((i * cell) as f32 + 0.5) / w as f32, 1.0 - ((j * cell) as f32 + 0.5) / h as f32);
-            let (c, a) = shade(g, &discs, &colors, t, u, v, top);
+            // A still field is the one colour, whole: no disc falls short of
+            // the edge and lets the page's own white through.
+            let (c, a) = match g.still {
+                true => ([colors[0][0], colors[0][1], colors[0][2]], 1.0),
+                false => shade(g, &discs, &colors, t, u, v, top),
+            };
             *px = std::array::from_fn(|k| bg[k] + (c[k] * 255.0 * a + bg[k] * (1.0 - a) - bg[k]) * fade);
         }
     }
@@ -289,7 +301,11 @@ fn shade(g: &Glow, discs: &[(f32, f32, f32); 4], colors: &[[f32; 4]; 4], t: f32,
     let n = perlin(u * g.noise - t, v * g.noise - t);
     let pale = n * n * (3.0 - 2.0 * n);
     let (h, s, val) = to_hsv(c);
-    let c = from_hsv(h, s * (1.0 - pale * g.drain), val).map(|x| x + pale * g.lift);
+    // The light the noise adds goes into the room a colour has left, not on
+    // top of it: these discs are pale to begin with, and adding to a value
+    // already near one clips the channels and leaves plain white where a
+    // disc has just passed.
+    let c = from_hsv(h, s * (1.0 - pale * g.drain), val).map(|x| (x + (1.0 - x) * pale * g.lift).clamp(0.0, 1.0));
     (c, a.clamp(0.0, 1.0))
 }
 

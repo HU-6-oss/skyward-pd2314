@@ -1758,7 +1758,6 @@ impl<'a> Pages<'a> {
             // hand it the frame it already has instead.
             let stale = now.saturating_sub(self.shown_at) >= KEEPALIVE_MS;
             if dirty || lit_again || stale {
-                let t0 = Instant::now();
                 if dirty || lit_again {
                     self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
                 }
