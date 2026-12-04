@@ -28,33 +28,18 @@ pub fn wlan_fan(c: &mut Canvas, cx: f32, cy: f32, r: f32, level: u8, lit: Rgba, 
     icons::glyph(c, Icon::Wlan, cx, cy, r * 3.0, ink);
 }
 
-
 /// A padlock `h` tall centred on `(cx, cy)`: its body, and the shackle
 /// over it.
 pub fn padlock(c: &mut Canvas, cx: f32, cy: f32, h: f32, color: Rgba) {
-    // 本机自己的那把锁：system/framework/framework-res.apk 里的
-    // res/drawable/ic_lock.xml —— 32 格盒子里，锁体 7..25 × 12..28，圆角 2；
-    // 锁梁是半径 5、粗 2 的半圆，圆心 (16, 6.89)。整把锁高 26.1 格，所以
-    // `h` 是它的高度。
-    let u = h / 26.11;
+    let (bw, bh) = (0.84 * h, 0.6 * h);
+    let sw = 0.13 * h;
+    let shackle = 0.25 * h;
     let top = cy - h / 2.0;
-    let lift = 1.889; // 图标内容的最上一格
-    let crown = top + (6.8889 - lift) * u;
-    let ring = 5.0 * u;
-    let stroke = 2.0 * u;
-    let body = top + (12.0 - lift) * u;
-    let (bw, bh) = (18.0 * u, 16.0 * u);
-    // 锁梁：沿半圆排一圈实心小圆点。这段弧若按「到圆周的距离」逐像素算，
-    // 在这块面板上会断成一串孤立的点；用短线段拼又会拉成横杠，而实心圆是好的。
-    let steps = (3.2 * ring / stroke).ceil().max(8.0) as usize;
-    for i in 0..=steps {
-        let a = std::f32::consts::PI * i as f32 / steps as f32;
-        c.fill_circle(cx - ring * a.cos(), crown - ring * a.sin(), stroke / 2.0, color);
-    }
-    // 两条腿，从锁梁两端落到锁体上。
-    c.fill_rect(cx - ring - stroke / 2.0, crown, stroke, body - crown, color);
-    c.fill_rect(cx + ring - stroke / 2.0, crown, stroke, body - crown, color);
-    c.fill_round_rect(cx - bw / 2.0, body, bw, bh, 2.0 * u, color);
+    let body = top + h - bh;
+    c.stroke_arc(cx, top + shackle + sw / 2.0, shackle, -180f32.to_radians(), 180f32.to_radians(), sw, color);
+    c.line(cx - shackle, top + shackle + sw / 2.0, cx - shackle, body, sw, color);
+    c.line(cx + shackle, top + shackle + sw / 2.0, cx + shackle, body, sw, color);
+    c.fill_round_rect(cx - bw / 2.0, body, bw, bh, 0.12 * h, color);
 }
 
 /// The colours a card is drawn in: the page's own, or light on dark over the
