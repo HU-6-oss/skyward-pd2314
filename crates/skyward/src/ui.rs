@@ -1620,12 +1620,12 @@ impl<'a> Pages<'a> {
                     self.app.system_stopped(why);
                 }
             }
-            // A start at the menu opens the data partition by itself, as far
-            // as it opens with nothing a user knows: internal storage and
-            // file transfer work without a tap. Each user's own files still
-            // wait on their screen lock, which the pages ask for when they
-            // are reached.
-            Work::Menu if skyward_crypto::data::keyed().unwrap_or(false) => {
+            // A start at the menu opens the data partition by itself only
+            // when the decrypt page's switch says to keep the screen lock:
+            // then the next start opens it with that lock and asks nothing.
+            // With the switch off, every start opens it by hand, as it did
+            // before there was a switch.
+            Work::Menu if keeps_credential(cfg) => {
                 self.app.opening_data();
                 self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
             }
@@ -2711,9 +2711,26 @@ impl Pages<'_> {
                 // 开关打开时记下这次用的密码；还不知道密码（data 自己解开的）
                 // 就先只记一个「要记住」，等下次输密码时再写进去。
                 match (on, self.memorized.clone()) {
-                    (true, Some(code)) => keep_credential(self.cfg, &code)?,
-                    (true, None) => keep_credential(self.cfg, "")?,
-                    (false, _) => forget_credential(self.cfg),
+                    (true, code) => {
+                        keep_credential(self.cfg, &code.unwrap_or_default())?;
+                        // 打开开关就是「开机自己解开」：现在还没解的话，先解开。
+                        if self.app.state.data == Data::Closed && self.decryptor.is_none() {
+                            self.app.opening_data();
+                            self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
+                        }
+                    }
+                    (false, _) => {
+                        forget_credential(self.cfg);
+                        // 关了就是「每次手动解密」：现在就把 data 关回去，
+                        // 页面回到未解密，下次开机也不会自己打开。
+                        match skyward_crypto::data::close() {
+                            Ok(()) => {
+                                self.closed.clear();
+                                self.app.data_closed();
+                            }
+                            Err(e) => self.app.report(&format!("{e:#}"), now),
+                        }
+                    }
                 }
                 self.app.state.remember = on;
                 self.app.refresh();

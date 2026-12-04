@@ -663,7 +663,7 @@ fn data_status(cx: &Ctx, mut c: Canvas, icon: Icon, title: &str, note: Option<&s
     }
     let mut out = Vec::new();
     // 解开之后：把解开它的锁屏密码记住，下次开机自己解开，不用再问。
-    if matches!(cx.state.data, Data::Open) && cx.state.remember_available {
+    if !matches!(cx.state.data, Data::Opening | Data::Failed(_) | Data::Erased) && cx.state.remember_available {
         let on = cx.state.remember;
         let label = l.pick(if on { texts::decrypt::REMEMBERED } else { texts::decrypt::REMEMBER });
         let row = Row { icon: Some((t.pal.accent, Icon::Lock)), trail: Trail::Switch(on), ..Row::new(label) };

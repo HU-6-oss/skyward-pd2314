@@ -69,6 +69,14 @@ impl App {
         self.refresh();
     }
 
+    /// The data partition is closed again: what it holds is not readable
+    /// until it is opened by hand.
+    pub fn data_closed(&mut self) {
+        self.state.data = Data::Closed;
+        self.state.code.clear();
+        self.refresh();
+    }
+
     /// The data partition did not open, and why.
     pub fn data_failed(&mut self, why: String) {
         self.state.data = Data::Failed(why);
