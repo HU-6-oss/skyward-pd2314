@@ -114,6 +114,12 @@ pub struct State {
     /// lock its users' own files wait on.
     pub data: Data,
     pub code: String,
+    /// Whether the screen lock that opened the user's files is kept for the
+    /// next start, which the decrypt page's switch sets.
+    pub remember: bool,
+    /// Whether this phone's configuration keeps a screen lock at all, which
+    /// the switch is shown for.
+    pub remember_available: bool,
     /// What is typed in the search field.
     pub search: String,
     /// The on-screen keyboard's layer.
@@ -245,6 +251,8 @@ impl Default for State {
             system_notice: None,
             data: Data::Closed,
             code: String::new(),
+            remember: false,
+            remember_available: false,
             search: String::new(),
             layer: Layer::Letters,
             held: None,

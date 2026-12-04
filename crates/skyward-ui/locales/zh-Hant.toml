@@ -674,6 +674,8 @@ enter_lock = "輸入螢幕鎖定密碼"
 enter_lock_of = "輸入使用者 {user} 的螢幕鎖定密碼"
 checking = "正在驗證"
 to_see_files = "解密後可查看本機檔案"
+remember = "記住密碼"
+remembered = "已記住密碼"
 
 [install]
 current_system = "目前系統"

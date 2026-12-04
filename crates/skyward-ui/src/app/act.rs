@@ -22,6 +22,11 @@ impl App {
                 return self.arrive_at(s);
             }
             Action::OpenData => return self.open_data(),
+            Action::Remember(on) => {
+                self.state.remember = on;
+                self.refresh();
+                return vec![Effect::Remember(on)];
+            }
             Action::Skip => {
                 self.leave(true);
                 if self.stack.len() > 1 {

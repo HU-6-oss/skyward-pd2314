@@ -674,6 +674,8 @@ enter_lock = "画面ロックを入力"
 enter_lock_of = "ユーザー {user} の画面ロックを入力"
 checking = "確認中"
 to_see_files = "復号するとデバイス内のファイルを表示できます"
+remember = "Remember password"
+remembered = "Password remembered"
 
 [install]
 current_system = "現在のシステム"

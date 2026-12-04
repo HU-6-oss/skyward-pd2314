@@ -239,6 +239,9 @@ pub enum Action {
     Skip,
     /// Try opening the data partition again, after it did not open.
     OpenData,
+    /// Keep the screen lock that opened the user's files for the next start,
+    /// or stop keeping it.
+    Remember(bool),
     Back,
     Theme { dark: bool },
     Toggle(Switch),
@@ -433,6 +436,8 @@ pub enum Effect {
     Screenshot { storage: bool },
     /// Offer internal storage to a computer over USB, or stop.
     FileTransfer(bool),
+    /// Keep the screen lock that opened the user's files, or forget it.
+    Remember(bool),
     /// Start receiving a package over USB.
     Sideload,
     /// Start installing the file at this path from the top of a place,

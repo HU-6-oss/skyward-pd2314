@@ -917,7 +917,8 @@ fn kept_credential(cfg: &DeviceConfig) -> Option<String> {
 }
 
 /// Keep `code`, the screen lock that opened the user's own files, for the
-/// next start to open them by itself.
+/// next start to open them by itself. An empty `code` only says that one is
+/// to be kept once it is known, as the switch does before one is entered.
 fn keep_credential(cfg: &DeviceConfig, code: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let Some(path) = cfg.data.remember.as_deref() else { return Ok(()) };
@@ -926,8 +927,15 @@ fn keep_credential(cfg: &DeviceConfig, code: &str) -> Result<()> {
         let _ = std::fs::create_dir_all(dir);
     }
     std::fs::write(path, code).with_context(|| format!("write {}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).with_context(|| format!("set {} aside", path.display()))?;
-    skyward_sys::kmsg(&format!("the screen lock is kept in {} for the next start", path.display()))
+    std::fs::set_permissions(path, fs::Permissions::from_mode(0o600)).with_context(|| format!("set {} aside", path.display()))?;
+    let said = if code.is_empty() { "a screen lock is to be kept in" } else { "the screen lock is kept in" };
+    skyward_sys::kmsg(&format!("{said} {} for the next start", path.display()))
+}
+
+/// Whether a screen lock is to be kept: the switch was turned on, even if
+/// none has been entered since.
+fn keeps_credential(cfg: &DeviceConfig) -> bool {
+    cfg.data.remember.as_deref().map(|path| Path::new(path).exists()).unwrap_or(false)
 }
 
 /// Forget the kept screen lock: it did not open the user's files again.
@@ -1168,6 +1176,10 @@ fn job_end(end: filework::End) -> JobEnd {
 /// configuration's, and those the phone's partitions name for its keys.
 pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, request: bcb::Request, start: Screen, dump: Option<&Path>) -> Result<()> {
     let mut pages = Pages::open(cfg, programs, font, mono, request, start, dump)?;
+    // 记住密码的开关与它背后的文件对齐：文件在，就是开着的。
+    pages.app.state.remember = keeps_credential(cfg);
+    pages.app.state.remember_available = cfg.data.remember.is_some();
+    pages.app.refresh();
     pages.begin()?;
     // The phone sleeps while its screen is off and nothing needs it awake.
     let sleeper = Sleeper::start()?;
@@ -1270,6 +1282,9 @@ struct Pages<'a> {
     /// the file the last one was kept in — kept so it can be remembered once
     /// it opens the user's files, or forgotten when it no longer opens them.
     trial: Option<(u32, String, bool)>,
+    /// The screen lock that opened a user's own files this start, which the
+    /// decrypt page's switch keeps when it is turned on.
+    memorized: Option<String>,
     /// Work on whole partitions under way.
     part_worker: Option<partwork::Worker>,
     /// Copying, moving or deleting under way.
@@ -1502,6 +1517,7 @@ impl<'a> Pages<'a> {
             decryptor: None,
             closed: Vec::new(),
             trial: None,
+            memorized: None,
             part_worker: None,
             worker: None,
             relabeler: None,
@@ -2478,9 +2494,12 @@ impl Pages<'_> {
                 // 这次输的密码真的解开了：记下来，下次开机自己用。
                 if let Some((user, code, from_file)) = self.trial.take()
                     && !self.closed.iter().any(|c| c.user == user)
-                    && !from_file
                 {
-                    keep_credential(self.cfg, &code)?;
+                    self.memorized = Some(code.clone());
+                    self.app.state.remember = keeps_credential(self.cfg);
+                    if !from_file && self.app.state.remember {
+                        keep_credential(self.cfg, &code)?;
+                    }
                 }
             }
             decrypt::Ended::Unlocked(Err(why)) => {
@@ -2688,6 +2707,17 @@ impl Pages<'_> {
             Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
             // The decrypt page shows meanwhile that the work is
             // under way, and takes nothing more until it is done.
+            Effect::Remember(on) => {
+                // 开关打开时记下这次用的密码；还不知道密码（data 自己解开的）
+                // 就先只记一个「要记住」，等下次输密码时再写进去。
+                match (on, self.memorized.clone()) {
+                    (true, Some(code)) => keep_credential(self.cfg, &code)?,
+                    (true, None) => keep_credential(self.cfg, "")?,
+                    (false, _) => forget_credential(self.cfg),
+                }
+                self.app.state.remember = on;
+                self.app.refresh();
+            }
             Effect::OpenData => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
                 self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);

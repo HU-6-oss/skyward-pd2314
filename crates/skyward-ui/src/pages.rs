@@ -662,6 +662,14 @@ fn data_status(cx: &Ctx, mut c: Canvas, icon: Icon, title: &str, note: Option<&s
         widgets::centred(&mut c, &f.body, note, x, sign_cy + m.dp(98.0) + more, m.sub_px, m.sub_pitch, t.pal.subtitle, room);
     }
     let mut out = Vec::new();
+    // 解开之后：把解开它的锁屏密码记住，下次开机自己解开，不用再问。
+    if matches!(cx.state.data, Data::Open) && cx.state.remember_available {
+        let on = cx.state.remember;
+        let label = l.pick(if on { texts::decrypt::REMEMBERED } else { texts::decrypt::REMEMBER });
+        let row = Row { icon: Some((t.pal.accent, Icon::Lock)), trail: Trail::Switch(on), ..Row::new(label) };
+        let block = widgets::list(&mut c, t, f, sign_cy + m.dp(168.0) + more, &[row]);
+        out.push(Hit { rect: block.rows[0], action: Action::Remember(!on) });
+    }
     if let Some(why) = why {
         widgets::paragraph(&mut c, t, f, sign_cy + m.dp(88.0) + more, why);
         let again = widgets::button(&mut c, t, f, m.h as f32 * 0.62, l.pick(texts::common::TRY_AGAIN));
