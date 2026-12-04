@@ -31,8 +31,14 @@ impl Encryption {
     /// Read what an entry of the phone's own table says, which is nothing
     /// where the entry does not have the partition encrypted whole.
     pub fn of(entry: &Entry) -> Result<Option<Encryption>> {
-        let Some(said) = entry.extra("metadata_encryption") else { return Ok(None) };
-        let (name, rest) = said.split_once(':').unwrap_or((said, ""));
+        // A phone may say only where the key is kept, as vivo's do: the system
+        // then encrypts the partition whole with AES-256-XTS, its default.
+        let said = match entry.extra("metadata_encryption") {
+            Some(said) => said.to_string(),
+            None if entry.extra("keydirectory").is_some() => "aes-256-xts".to_string(),
+            None => return Ok(None),
+        };
+        let (name, rest) = said.split_once(':').unwrap_or((said.as_str(), ""));
         let cipher = CIPHERS
             .iter()
             .find_map(|(theirs, kernels)| (*theirs == name).then_some(*kernels))

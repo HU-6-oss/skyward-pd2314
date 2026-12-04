@@ -83,6 +83,28 @@ pub fn version(service: &crate::driver::Handle, interface: &str) -> Result<i32> 
 /// The service registered under `name`, or `None` while nothing has
 /// registered it.
 #[cfg(target_os = "android")]
+/// A name no phone's directory holds: asking for it tells which mark the
+/// directory takes, since a call with the wrong one fails in the driver
+/// before the directory ever looks the name up.
+const PROBE: &str = "skyward.header.probe";
+
+/// Settle which libbinder's mark the calls here carry, by asking the
+/// directory for a name it cannot hold: the mark it accepts is the one it
+/// was built with. A recovery ramdisk that carries the installed system's
+/// own libbinder takes the system mark, not the recovery one.
+pub fn choose_header(binder: &crate::driver::Binder) -> Result<i32> {
+    for header in [crate::parcel::HEADER_SYSTEM, crate::parcel::HEADER_RECOVERY] {
+        crate::parcel::use_header(header);
+        if find(binder, PROBE).is_ok() {
+            return Ok(header);
+        }
+    }
+    // Neither mark was taken: ask once more with the last one tried, so the
+    // caller hears why the directory turns the calls away.
+    find(binder, PROBE)?;
+    Ok(crate::parcel::HEADER_RECOVERY)
+}
+
 pub fn find<'a>(binder: &'a crate::driver::Binder, name: &str) -> Result<Option<crate::driver::Handle<'a>>> {
     let directory = binder.directory()?;
     let mut call = Parcel::call(DIRECTORY);

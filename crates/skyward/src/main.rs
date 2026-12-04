@@ -757,6 +757,14 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
 /// kernel log and still end the process, which init then starts again.
 fn recovery() -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    // 手机的服务目录可能是用系统版 libbinder 建的（vivo 的 recovery 就是），
+    // 那个版本只认 "SYST" 这个调用头，认不出 "RECO"：先问一次它认哪个，
+    // 不然后面每次查 keymint 都会在驱动里直接失败。
+    if let Ok(binder) = skyward_binder::driver::Binder::open()
+        && let Ok(header) = skyward_binder::service::choose_header(&binder)
+    {
+        let _ = skyward_sys::kmsg(&format!("the directory takes {:#x} as a call's mark", header as u32));
+    }
     let run = || -> Result<()> {
         // Open to the programs the recovery runs as other users, the
         // supplicant among them, whatever the umask.

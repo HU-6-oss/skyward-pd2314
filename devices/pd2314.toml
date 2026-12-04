@@ -59,18 +59,9 @@ args = [
 ]
 groups = ["root"]
 
-# 2) keymint（Android 12 的 keymaster 后继），Trustonic 实现。
-[[service]]
-path = "/vendor/bin/hw/android.hardware.security.keymint-service.trustonic"
-groups = ["root", "drmrpc"]
-ready_service = "android.hardware.security.keymint.IKeyMintDevice/default"
-
-# 3) gatekeeper，用户凭证（图案/密码）校验，解 FBE 的 key 靠它。
-#    这是老式 HIDL 服务，用 ready_hardware_service（先接口、后实例）。
-[[service]]
-path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service"
-groups = ["root"]
-ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
+# 2) keymint / gatekeeper 不在这里起：它们由原厂 init 在 boot 阶段从 ramdisk 的
+#    /vendor 拉起（见 init.rc 里补的 start keymaster-5-0 / gatekeeper-1-0）。
+#    Skyward 一挂上真实的 /vendor，ramdisk 里那份二进制就不可见了，那时再起就晚了。
 
 # ---------------------------------------------------------------------------
 # WLAN：联发科 connac2x（conninfra + wmt_chrdev_wifi + wlan_drv_gen4m）
