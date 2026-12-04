@@ -85,6 +85,13 @@ impl App {
         self.report(&why, now);
     }
 
+    /// The data partition is being opened as far as it opens with nothing a
+    /// user knows, which the recovery does by itself as it starts.
+    pub fn opening_data(&mut self) {
+        self.state.data = Data::Opening;
+        self.refresh();
+    }
+
     /// Open the data partition, the decrypt page saying so meanwhile.
     pub(super) fn open_data(&mut self) -> Vec<Effect> {
         self.state.data = Data::Opening;

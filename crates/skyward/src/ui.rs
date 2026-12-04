@@ -907,6 +907,38 @@ fn log_mounted(mounted: &Opened) -> Result<()> {
     skyward_sys::kmsg(&format!("{} holds {} at {}", mounted.mapped.display(), mounted.filesystem, skyward_crypto::data::MOUNT))
 }
 
+/// The screen lock kept from the start that opened the user's own files,
+/// if the phone's configuration names a file to keep it in.
+fn kept_credential(cfg: &DeviceConfig) -> Option<String> {
+    let path = cfg.data.remember.as_deref()?;
+    let code = std::fs::read_to_string(path).ok()?;
+    let code = code.trim_end_matches(['\n', '\r']).to_string();
+    (!code.is_empty()).then_some(code)
+}
+
+/// Keep `code`, the screen lock that opened the user's own files, for the
+/// next start to open them by itself.
+fn keep_credential(cfg: &DeviceConfig, code: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(path) = cfg.data.remember.as_deref() else { return Ok(()) };
+    let path = Path::new(path);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(path, code).with_context(|| format!("write {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).with_context(|| format!("set {} aside", path.display()))?;
+    skyward_sys::kmsg(&format!("the screen lock is kept in {} for the next start", path.display()))
+}
+
+/// Forget the kept screen lock: it did not open the user's files again.
+fn forget_credential(cfg: &DeviceConfig) {
+    if let Some(path) = cfg.data.remember.as_deref()
+        && std::fs::remove_file(path).is_ok()
+    {
+        let _ = skyward_sys::kmsg(&format!("the screen lock kept in {path} no longer opens the user's files, so it is forgotten"));
+    }
+}
+
 /// Show what the data partition still keeps closed: the first user whose
 /// own files wait on a screen lock they set themselves, with the control
 /// that lock is answered with, or nothing. Users whose credential the phone
@@ -1233,6 +1265,11 @@ struct Pages<'a> {
     /// and the users whose own files are still closed once it is open.
     decryptor: Option<Decryptor>,
     closed: Vec<Closed>,
+    /// The screen lock entered while the unlock it was entered for is under
+    /// way — the user it was entered for, the lock, and whether it came from
+    /// the file the last one was kept in — kept so it can be remembered once
+    /// it opens the user's files, or forgotten when it no longer opens them.
+    trial: Option<(u32, String, bool)>,
     /// Work on whole partitions under way.
     part_worker: Option<partwork::Worker>,
     /// Copying, moving or deleting under way.
@@ -1464,6 +1501,7 @@ impl<'a> Pages<'a> {
             rescue_erasing: false,
             decryptor: None,
             closed: Vec::new(),
+            trial: None,
             part_worker: None,
             worker: None,
             relabeler: None,
@@ -1565,6 +1603,15 @@ impl<'a> Pages<'a> {
                 if self.app.state.dual_boot {
                     self.app.system_stopped(why);
                 }
+            }
+            // A start at the menu opens the data partition by itself, as far
+            // as it opens with nothing a user knows: internal storage and
+            // file transfer work without a tap. Each user's own files still
+            // wait on their screen lock, which the pages ask for when they
+            // are reached.
+            Work::Menu if skyward_crypto::data::keyed().unwrap_or(false) => {
+                self.app.opening_data();
+                self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
             }
             Work::Menu | Work::Exit | Work::Fastboot | Work::PromptWipeData | Work::Unsupported(_) => {}
         }
@@ -2403,6 +2450,16 @@ impl Pages<'_> {
                 self.closed = opening.closed;
                 show_closed(&mut self.app, &self.closed)?;
                 follow_system_zone(&mut self.app, kept_time_zone()?.as_deref(), &self.info)?;
+                // 上次记住的锁屏密码还在：直接用它打开用户自己的文件，
+                // 不用再问一次。打不开就把它忘掉，页面照旧会问。
+                if let Some(user) = self.closed.iter().find(|c| !c.made_up).map(|c| c.user)
+                    && let Some(code) = kept_credential(self.cfg)
+                {
+                    skyward_sys::kmsg(&format!("opening user {user}'s files with the screen lock kept"))?;
+                    self.trial = Some((user, code.clone(), true));
+                    let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
+                    self.decryptor = Some(Decryptor::start(job)?);
+                }
             }
             decrypt::Ended::Opened(Err(why)) => {
                 skyward_sys::kmsg(&format!("the data partition stays closed: {why}"))?;
@@ -2418,9 +2475,19 @@ impl Pages<'_> {
             decrypt::Ended::Unlocked(Ok(still)) => {
                 self.closed = still;
                 show_closed(&mut self.app, &self.closed)?;
+                // 这次输的密码真的解开了：记下来，下次开机自己用。
+                if let Some((user, code, from_file)) = self.trial.take()
+                    && !self.closed.iter().any(|c| c.user == user)
+                    && !from_file
+                {
+                    keep_credential(self.cfg, &code)?;
+                }
             }
             decrypt::Ended::Unlocked(Err(why)) => {
                 skyward_sys::kmsg(&format!("what was entered did not open the user's files: {why}"))?;
+                if let Some((_, _, true)) = self.trial.take() {
+                    forget_credential(self.cfg);
+                }
                 self.app.unlock_failed(why, now);
             }
         }
@@ -2627,6 +2694,7 @@ impl Pages<'_> {
             }
             Effect::Unlock { user, code } => {
                 ensure!(self.decryptor.is_none(), "the data partition is being opened already");
+                self.trial = Some((user, code.clone(), false));
                 let job = decrypt::Job::Unlock { closed: self.closed.clone(), user, credential: code.into_bytes() };
                 self.decryptor = Some(Decryptor::start(job)?);
             }

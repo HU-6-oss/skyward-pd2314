@@ -133,3 +133,10 @@ strength = { lightest = 0.3, strongest = 1.0 }
 #   （从包里的 recovery 分区取镜像）对这台机器不适用；
 #   原厂镜像是桌面上那份线刷包里的 vendor_boot.img。
 #   需要给 skyward-pack 增加 vendor_boot 模式后才谈得上配置 [stock]。
+
+# 记住一次解开的锁屏密码：写在 persist 分区（不随 /data 加密，recovery 读得到），
+# 下次开机自己把用户自己的文件也解开，不用再输。
+# 注意：这是明文保存，能读 persist 的人（拿到手机、能进 recovery/adb 的人）
+# 就能用它解开 /data。只在自己的手机上用。
+[data]
+remember = "/mnt/vendor/persist/skyward-lock"

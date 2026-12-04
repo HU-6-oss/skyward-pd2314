@@ -84,6 +84,22 @@ pub struct DeviceConfig {
     /// The stock build the recovery is made on.
     #[serde(default)]
     pub stock: Option<Stock>,
+    /// The data partition, on phones whose user's own files the recovery is
+    /// to open by itself after being told the screen lock once.
+    #[serde(default)]
+    pub data: Data,
+}
+
+/// The data partition: where a screen lock that opened the user's own files
+/// is remembered, so the next start opens them with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Data {
+    /// A file the screen lock is kept in, in plain text, where the recovery
+    /// can read it without the partition being open — the persist partition
+    /// on the phones this is meant for. Nothing is remembered when this is
+    /// not set. Anyone who can read that file can open the user's files.
+    #[serde(default)]
+    pub remember: Option<String>,
 }
 
 /// The stock build a recovery is made on: the phone maker's full update
