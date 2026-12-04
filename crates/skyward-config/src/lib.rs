@@ -218,6 +218,11 @@ pub struct Haptics {
     /// driver plays the waveforms it keeps.
     #[serde(default)]
     pub click: Option<i16>,
+    /// The LED the motor is driven through, on phones whose driver keeps no
+    /// force-feedback device: the folder holding `brightness`, `duration`
+    /// and `activate`. Read only when no force-feedback device is found.
+    #[serde(default)]
+    pub led: Option<String>,
     /// The file the driver says the motor's resonant frequency in, in
     /// tenths of a hertz whatever its label.
     pub resonance: String,

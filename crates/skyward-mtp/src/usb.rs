@@ -26,7 +26,12 @@ const EP_EVENT: &str = "/dev/usb-ffs/mtp/ep3";
 
 /// How much one transfer of a file moves: two of these take turns, one on
 /// the bus while the other is read from the file or written to it.
-const CHUNK: usize = 1 << 20;
+///
+/// A transfer longer than a GPD's buffer is refused by MediaTek's controller
+/// with EOPNOTSUPP: 65532 bytes, or 1048572 on the newer IP. A megabyte, the
+/// size a Qualcomm phone takes, is over both; this sticks to a size every
+/// controller takes.
+const CHUNK: usize = 32 * 1024;
 
 /// What a command is read into; one is a single short packet.
 const COMMAND_MAX: usize = 512;
