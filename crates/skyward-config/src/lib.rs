@@ -114,6 +114,11 @@ pub struct Wlan {
     /// where the loader looks in a recovery.
     #[serde(default)]
     pub firmware: Vec<Firmware>,
+    /// A program of the phone's own that hands the chip its firmware before
+    /// the driver may start it, on a platform whose init starts that program
+    /// from a class this recovery never starts.
+    #[serde(default)]
+    pub loader: Option<String>,
     /// The network interface the driver makes.
     pub interface: String,
     /// The phone's own wpa_supplicant.

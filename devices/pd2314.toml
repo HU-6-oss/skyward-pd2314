@@ -69,11 +69,16 @@ groups = ["root"]
 # ---------------------------------------------------------------------------
 [wlan]
 modules = ["conninfra", "wmt_chrdev_wifi_connac2", "wlan_drv_gen4m_6895"]
+# 芯片固件由 vivo 自己的 conninfra_loader 下载（原厂 init 把它放在 core class，
+# recovery 的 init 不启动 core，所以得我们自己跑一次）。
+loader = "/vendor/bin/conninfra_loader"
 # 原厂 recovery 里是 `write /dev/wmtWifi 1` 给芯片上电。
 writes = [{ path = "/dev/wmtWifi", value = "1" }]
 interface = "wlan0"
 supplicant = "/vendor/bin/hw/wpa_supplicant"
-libraries = ["/vendor/lib64", "/system/lib64"]
+# wpa_supplicant 依赖 android.system.keystore2-V1-ndk_platform.so（libkeystore-engine-wifi-hidl
+# 要它），这个库只在 /apex/com.android.vndk.v31/lib64 里，recovery 不会自动把它加进搜索路径。
+libraries = ["/vendor/lib64", "/system/lib64", "/apex/com.android.vndk.v31/lib64"]
 service = "android.hardware.wifi.supplicant.ISupplicant/default"
 # 原厂系统判断"这个网通不通"用的就是这一页。
 probe = "http://wifi.vivo.com.cn/generate_204"

@@ -804,11 +804,14 @@ enum Ease {
 
 impl Ease {
     fn progress(self, ms: u64) -> f32 {
-        match self {
+        let p = match self {
             Ease::Spring(period) => motion::settle(ms, period),
-            Ease::Linear(span) => (ms as f32 / span as f32).min(1.0),
+            Ease::Linear(span) => ms as f32 / span as f32,
             Ease::Out(span, power) => 1.0 - (1.0 - (ms as f32 / span as f32).min(1.0)).powi(power),
-        }
+        };
+        // 一段淡入淡出走的是 0 到 1：弹簧、零时长、超大时间戳都不能把它算到
+        // 区间外面去，否则「还在动」永远为真，界面每秒重画一百多次。
+        if p.is_finite() { p.clamp(0.0, 1.0) } else { 1.0 }
     }
 }
 
@@ -843,7 +846,15 @@ impl Fade {
     /// How far in, 0 to 1, at `now`.
     fn level(&self, now: u64) -> f32 {
         let (target, ease) = if self.on { (1.0, self.show) } else { (0.0, self.hide) };
-        self.from + (target - self.from) * ease.progress(now.saturating_sub(self.since))
+        let ms = now.saturating_sub(self.since);
+        // 差得比半级还小就算到了，过了两秒更是：弹簧永远差那么一点点到不了
+        // 头，界面就会一直判「还在动」，每秒重画一百多次，标题的模糊在相邻
+        // 两档之间跳来跳去，看上去一直在闪。
+        if ms > 2000 {
+            return target;
+        }
+        let level = (self.from + (target - self.from) * ease.progress(ms)).clamp(0.0, 1.0);
+        if !level.is_finite() || (level - target).abs() < 0.002 { target } else { level }
     }
 
     fn set(&mut self, on: bool, now: u64) {
@@ -861,7 +872,7 @@ impl Fade {
     }
 
     fn moving(&self, now: u64) -> bool {
-        self.level(now) != if self.on { 1.0 } else { 0.0 }
+        (self.level(now) - if self.on { 1.0 } else { 0.0 }).abs() > 0.002
     }
 }
 

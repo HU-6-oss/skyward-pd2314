@@ -45,11 +45,11 @@ const DISCS: [(f32, f32, f32); 4] = [(0.8, 0.2, 1.0), (0.8, 0.9, 1.0), (0.2, 0.9
 
 pub const LIGHT: Glow = Glow {
     discs: DISCS,
-    wander: 0.2,
+    wander: 0.3,
     noise: 1.5,
     drain: 0.2,
     lift: 0.1,
-    period: 5.0,
+    period: 11.0,
     rush: 1.6,
     pace: 1.05,
     colors: [

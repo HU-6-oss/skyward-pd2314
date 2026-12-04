@@ -21,29 +21,20 @@ pub struct Block {
 /// the dot the arcs open up from: the first `level` arcs in `lit`, the
 /// rest in `unlit`.
 pub fn wlan_fan(c: &mut Canvas, cx: f32, cy: f32, r: f32, level: u8, lit: Rgba, unlit: Rgba) {
-    let w = 0.17 * r;
-    let dot = 0.13 * r;
-    // From the top of the widest arc to the foot of the dot.
-    let apex = cy + (r - dot) / 2.0;
-    for (k, reach) in [0.42f32, 0.71, 1.0].into_iter().enumerate() {
-        let color = if (k as u8) < level { lit } else { unlit };
-        c.stroke_arc(cx, apex, r * reach - w / 2.0, -135f32.to_radians(), 90f32.to_radians(), w, color);
-    }
-    c.fill_circle(cx, apex, dot, lit);
+    // 这台机器上画不出连续的弧：stroke_arc 逐像素算「到圆周的距离」，半径四十
+    // 像素的一圈只剩几个孤立的点，看上去是断断续续的同心圆环。这里借源码自带的
+    // Wi-Fi 图标——它走矢量路径填充，菜单里的 WLAN 图标一直是好的。
+    let ink = if level > 0 { lit } else { unlit };
+    icons::glyph(c, Icon::Wlan, cx, cy, r * 3.0, ink);
 }
+
 
 /// A padlock `h` tall centred on `(cx, cy)`: its body, and the shackle
 /// over it.
 pub fn padlock(c: &mut Canvas, cx: f32, cy: f32, h: f32, color: Rgba) {
-    let (bw, bh) = (0.84 * h, 0.6 * h);
-    let sw = 0.13 * h;
-    let shackle = 0.25 * h;
-    let top = cy - h / 2.0;
-    let body = top + h - bh;
-    c.stroke_arc(cx, top + shackle + sw / 2.0, shackle, -180f32.to_radians(), 180f32.to_radians(), sw, color);
-    c.line(cx - shackle, top + shackle + sw / 2.0, cx - shackle, body, sw, color);
-    c.line(cx + shackle, top + shackle + sw / 2.0, cx + shackle, body, sw, color);
-    c.fill_round_rect(cx - bw / 2.0, body, bw, bh, 0.12 * h, color);
+    // 同上：锁梁是半圆弧，在这台机器上会被画成一条平杠。用自带的锁图标，
+    // 它的内容在 28 格盒子里高 16.4 格，所以放大 1.71 倍正好 `h` 高。
+    icons::glyph(c, Icon::Lock, cx, cy, h * 1.71, color);
 }
 
 /// The colours a card is drawn in: the page's own, or light on dark over the
@@ -2224,11 +2215,8 @@ pub fn outline_in(c: &mut Canvas, t: &Theme, icon: Outline, cx: f32, cy: f32, co
             seg(c, 0.0, -0.7, 0.0, 4.3);
         }
         Outline::Wifi => {
-            let apex = cy + d(5.6);
-            for r in [3.6f32, 6.8, 10.0] {
-                c.stroke_arc(cx, apex, d(r), -135f32.to_radians(), 90f32.to_radians(), sw, col);
-            }
-            c.fill_circle(cx, apex, d(1.25), col);
+            // 同上：弧在这台机器上断成条纹，用自带的 Wi-Fi 图标。
+            icons::glyph(c, Icon::Wlan, cx, cy, d(26.0), col);
         }
         Outline::Speed => {
             c.stroke_circle(cx, cy, d(8.6), sw, col);

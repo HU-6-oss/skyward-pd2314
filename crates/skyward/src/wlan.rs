@@ -628,6 +628,7 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         for file in &cfg.firmware {
             place(file)?;
         }
+        load_firmware(cfg)?;
         for path in skyward_modules::load(modules, &cfg.modules)? {
             skyward_sys::kmsg(&format!("loaded {}", path.display()))?;
         }
@@ -641,6 +642,34 @@ fn bring_up(cfg: &Config, modules: &[PathBuf]) -> Result<()> {
         }
     }
     iface::set_up(&cfg.interface, true)
+}
+
+/// Hand the chip its firmware where the phone's own init would have: on
+/// MediaTek's platforms that is `conninfra_loader`, started from init's core
+/// class, which this recovery never starts, and the WLAN driver's power-on
+/// fails without it.
+fn load_firmware(cfg: &Config) -> Result<()> {
+    let Some(prog) = &cfg.loader else { return Ok(()) };
+    let ready = || skyward_sys::prop("vendor.connsys.driver.ready").as_deref() == Some("yes");
+    if ready() {
+        return Ok(());
+    }
+    // It keeps its log under the data partition, which the phone's own init
+    // makes ready before starting it.
+    for dir in ["/data/vendor/connsyslog", "/data/vendor/connsyslog/wifi", "/data/vendor/connsyslog/bt"] {
+        let _ = fs::create_dir_all(dir);
+    }
+    let status = Process::new(prog).status().with_context(|| format!("run {prog}"))?;
+    ensure!(status.success(), "{prog} ended {status}");
+    // It says the driver is ready as it finishes.
+    let until = Instant::now() + Duration::from_secs(5);
+    while !ready() && Instant::now() < until {
+        thread::sleep(Duration::from_millis(100));
+    }
+    if !ready() {
+        skyward_sys::kmsg(&format!("{prog} did not say the connectivity driver is ready; going on"))?;
+    }
+    Ok(())
 }
 
 /// Put a file the driver asks for where the firmware loader looks. One the

@@ -1764,7 +1764,6 @@ impl<'a> Pages<'a> {
                 }
                 self.surface.present(&self.screen)?;
                 self.shown_at = now;
-                eprintln!("frame {:?} in {} ms", self.app.screen(), t0.elapsed().as_millis());
                 if let Some(path) = self.dump {
                     fs::write(path, &self.screen.data).with_context(|| format!("write {}", path.display()))?;
                 }
