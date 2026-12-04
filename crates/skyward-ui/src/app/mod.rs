@@ -1438,11 +1438,8 @@ impl App {
                 self.dirty = true;
             }
             if next != y {
-                // The glide ran into an end: the speed it had left throws
-                // the page past it, and it springs back.
-                let speed = fling.velocity(now);
-                let period = if speed.abs() <= self.theme().m.dp(HARD_BOUNCE_DP) { 0.4 } else { 0.55 };
-                self.bounce = Some(Spring::new(now, 0.0, speed, period));
+                // The glide ran into an end and stops there: springing back
+                // from it pushes the page past its content on this phone.
                 self.fling = None;
             } else if done {
                 self.fling = None;

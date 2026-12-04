@@ -55,21 +55,12 @@ impl App {
     /// before the page scrolls again.
     pub(super) fn drag_by(&mut self, d: f32) {
         self.dirty = true;
-        let mut d = d;
-        if self.pull != 0.0 {
-            let pull = self.pull + d;
-            if pull * self.pull > 0.0 {
-                self.pull = pull;
-                return;
-            }
-            self.pull = 0.0;
-            d = pull;
-        }
+        // 这台机器上越界之后再回弹，页面会被推到内容之外变成整片空白，
+        // 所以干脆不许越界：拖到两端就停住。
         let max = self.max_scroll();
         let top = self.top_mut();
-        let next = top.1 + d;
-        top.1 = next.clamp(0.0, max);
-        self.pull = next - top.1;
+        top.1 = (top.1 + d).clamp(0.0, max);
+        self.pull = 0.0;
     }
 }
 

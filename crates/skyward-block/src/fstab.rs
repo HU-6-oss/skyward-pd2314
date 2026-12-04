@@ -4,8 +4,17 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Where the phone's own partitions keep the table.
-pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
+/// Where the phone's own partitions keep the table. Qualcomm's phones name it
+/// after their platform; MediaTek's keep the first-stage part in
+/// `fstab.mt6895` and the rest, `/data` among it, in `fstab.emmc`. The
+/// recovery's own table, which has both, comes last.
+pub const FILES: [&str; 5] = [
+    "/vendor/etc/fstab.qcom",
+    "/odm/etc/fstab.qcom",
+    "/vendor/etc/fstab.mt6895",
+    "/vendor/etc/fstab.emmc",
+    "/system/etc/recovery.fstab",
+];
 
 /// One filesystem the phone knows about.
 #[derive(Debug, Clone, PartialEq, Eq)]

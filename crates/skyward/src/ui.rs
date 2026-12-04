@@ -81,6 +81,10 @@ const STORAGE_LOGS: &str = "Skyward/logs";
 const SCREENSHOTS: &str = "DCIM/Screenshots";
 const HELD_SCREENSHOTS: &str = "/skyward/run/screenshots";
 
+/// How long the panel may keep the frame it has before that frame is sent
+/// again: MediaTek's display processor stops when no new frame comes.
+const KEEPALIVE_MS: u64 = 700;
+
 /// The panel backlight under /sys/class/backlight.
 struct Backlight {
     path: PathBuf,
@@ -125,6 +129,7 @@ impl Backlight {
         if raw != self.level {
             fs::write(&self.path, raw.to_string()).with_context(|| format!("write {}", self.path.display()))?;
             eprintln!("backlight {raw}");
+            let _ = skyward_sys::kmsg(&format!("backlight {raw} on {}", self.path.display()));
             self.level = raw;
         }
         Ok(())
@@ -1171,6 +1176,9 @@ struct Pages<'a> {
     backlight: Backlight,
     keeper: Keeper,
     shown_clock: String,
+    /// 上一帧送上屏幕的时刻：MediaTek 的显示处理器在没有新帧时会自己歇下来，
+    /// 面板就丢画面（LCD 上是白的），所以隔一会儿重送一次上一帧。
+    shown_at: u64,
     /// The page shown first, until it has been told it shows.
     arriving: Option<Incoming>,
     /// The readings are taken again on a thread of their own; those taken
@@ -1432,6 +1440,7 @@ impl<'a> Pages<'a> {
             backlight,
             keeper,
             shown_clock: String::new(),
+            shown_at: 0,
             arriving: Some(Incoming::Arrived),
             readings,
             read_at,
@@ -1742,10 +1751,19 @@ impl<'a> Pages<'a> {
         let mut shown = false;
         if panel.is_some() {
             // A display turned off comes on again with a frame drawn for it.
-            if self.app.take_dirty() || !self.surface.is_on() {
+            let dirty = self.app.take_dirty();
+            let lit_again = !self.surface.is_on();
+            // MediaTek's display processor stops once it has had no new frame
+            // for a while, and the panel then shows nothing but its own white:
+            // hand it the frame it already has instead.
+            let stale = now.saturating_sub(self.shown_at) >= KEEPALIVE_MS;
+            if dirty || lit_again || stale {
                 let t0 = Instant::now();
-                self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
+                if dirty || lit_again {
+                    self.app.compose(&mut self.screen, &self.fonts, &self.info, &self.shown_clock, now);
+                }
                 self.surface.present(&self.screen)?;
+                self.shown_at = now;
                 eprintln!("frame {:?} in {} ms", self.app.screen(), t0.elapsed().as_millis());
                 if let Some(path) = self.dump {
                     fs::write(path, &self.screen.data).with_context(|| format!("write {}", path.display()))?;

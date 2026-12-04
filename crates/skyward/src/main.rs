@@ -225,6 +225,12 @@ enum Cmd {
 }
 
 fn main() -> Result<()> {
+    // A panic leaves init with a signal and nothing else: the message goes to
+    // the kernel log, where the next boot can read it back from pstore.
+    std::panic::set_hook(Box::new(|info| {
+        let where_ = info.location().map(|l| format!(" at {}:{}", l.file(), l.line())).unwrap_or_default();
+        let _ = skyward_sys::kmsg(&format!("skyward: panic: {info}{where_}"));
+    }));
     // init starts the recovery service by path with no arguments.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();

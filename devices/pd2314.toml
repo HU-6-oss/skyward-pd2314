@@ -61,14 +61,14 @@ groups = ["root"]
 
 # 2) keymint（Android 12 的 keymaster 后继），Trustonic 实现。
 [[service]]
-path = "/vendor/bin/hw/android.hardware.security.keymint@2.0-service.trustonic"
+path = "/vendor/bin/hw/android.hardware.security.keymint-service.trustonic"
 groups = ["root", "drmrpc"]
 ready_service = "android.hardware.security.keymint.IKeyMintDevice/default"
 
 # 3) gatekeeper，用户凭证（图案/密码）校验，解 FBE 的 key 靠它。
 #    这是老式 HIDL 服务，用 ready_hardware_service（先接口、后实例）。
 [[service]]
-path = "/vendor/bin/android.hardware.gatekeeper@1.0-service"
+path = "/vendor/bin/hw/android.hardware.gatekeeper@1.0-service"
 groups = ["root"]
 ready_hardware_service = "android.hardware.gatekeeper@1.0::IGatekeeper/default"
 
@@ -81,7 +81,7 @@ modules = ["conninfra", "wmt_chrdev_wifi_connac2", "wlan_drv_gen4m_6895"]
 # 原厂 recovery 里是 `write /dev/wmtWifi 1` 给芯片上电。
 writes = [{ path = "/dev/wmtWifi", value = "1" }]
 interface = "wlan0"
-supplicant = "/vendor/bin/wpa_supplicant"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
 libraries = ["/vendor/lib64", "/system/lib64"]
 service = "android.hardware.wifi.supplicant.ISupplicant/default"
 # 原厂系统判断"这个网通不通"用的就是这一页。

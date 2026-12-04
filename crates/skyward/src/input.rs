@@ -66,14 +66,34 @@ fn slot0_value(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Res
     Ok(buf[1])
 }
 
-/// The direct-touch panel. Only the first finger is followed (multitouch
-/// protocol B, slot 0).
+/// 读某个 slot 通道上的值（EVIOCGMTSLOTS 一次读全部 slot）。
+fn slot_value(dev: &RawDevice, axis: AbsoluteAxisCode, slot: usize, slots: usize) -> io::Result<i32> {
+    let mut buf = vec![0i32; 1 + slots];
+    buf[0] = i32::from(axis.0);
+    let request = (2u32 << 30) | (((buf.len() * 4) as u32) << 16) | (u32::from(b'E') << 8) | 0x0a;
+    if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, buf.as_mut_ptr()) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(buf[1 + slot.min(slots - 1)])
+}
+
+/// The direct-touch panel. The first finger that reports is followed, in
+/// whichever slot it landed.
 struct Panel {
     dev: RawDevice,
     path: PathBuf,
     x_range: (i32, i32),
     y_range: (i32, i32),
     slots: usize,
+    /// 每个 slot 自己的一份状态：触点 id（-1 表示这个 slot 没有手指）和
+    /// 它最后报的位置。手指不一定落在 slot 0 上（这台机器的驱动会把第一根
+    /// 手指放进任意 slot），只跟 slot 0 会读错位置甚至丢触摸。
+    ids: Vec<i32>,
+    xs: Vec<i32>,
+    ys: Vec<i32>,
+    /// 按住的那一根手指在哪个 slot：这机器的驱动会同时报第二根"手指"，
+    /// 在两根之间来回跟，滑动就会被算成一记飞快的甩动。
+    follow: Option<usize>,
     slot: i32,
     down: bool,
     was_down: bool,
@@ -108,26 +128,68 @@ impl Panel {
             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
         }
         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
-        let mut panel =
-            Panel { dev, path, x_range, y_range, slots, slot: 0, down: false, was_down: false, raw: (0, 0), moved: false, dropped: false };
+        let mut panel = Panel {
+            dev,
+            path,
+            x_range,
+            y_range,
+            slots,
+            ids: vec![-1; slots],
+            xs: vec![0; slots],
+            ys: vec![0; slots],
+            follow: None,
+            slot: 0,
+            down: false,
+            was_down: false,
+            raw: (0, 0),
+            moved: false,
+            dropped: false,
+        };
         // The kernel drops a position equal to the one a slot already holds,
         // so a touch landing where the last one lifted carries no position;
         // start from what the panel holds now.
         panel.resync().context("read the touch state")?;
         eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw);
+        let _ = skyward_sys::kmsg(&format!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.raw));
         Ok(panel)
     }
 
     /// Read the current slot and slot 0's finger back from the panel.
     fn resync(&mut self) -> io::Result<()> {
         self.slot = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value;
-        self.down = slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, self.slots)? >= 0;
-        self.raw = (
-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, self.slots)?,
-            slot0_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, self.slots)?,
-        );
+        let at = usize::try_from(self.slot).unwrap_or(0).min(self.slots.saturating_sub(1));
+        for (slot, (ids, xs, ys)) in [(0usize, (&mut self.ids, &mut self.xs, &mut self.ys))] {
+            let _ = slot;
+            ids[at] = slot_value(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, at, self.slots)?;
+            xs[at] = slot_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_X, at, self.slots)?;
+            ys[at] = slot_value(&self.dev, AbsoluteAxisCode::ABS_MT_POSITION_Y, at, self.slots)?;
+        }
+        self.pick();
         self.moved = true;
         Ok(())
+    }
+
+    /// 跟上第一根有手指的 slot：它的位置就是面板上的触点。
+    fn pick(&mut self) {
+        if let Some(slot) = self.follow {
+            if self.ids.get(slot).is_some_and(|id| *id >= 0) {
+                self.down = true;
+                self.raw = (self.xs[slot], self.ys[slot]);
+            } else {
+                // 跟住的那根抬起来了，这一下结束，等下一根。
+                self.follow = None;
+                self.down = false;
+            }
+            return;
+        }
+        match self.ids.iter().position(|id| *id >= 0) {
+            Some(slot) => {
+                self.follow = Some(slot);
+                self.down = true;
+                self.raw = (self.xs[slot], self.ys[slot]);
+            }
+            None => self.down = false,
+        }
     }
 
     fn read(&mut self, w: f32, h: f32, out: &mut Vec<Event>) -> io::Result<()> {
@@ -144,13 +206,17 @@ impl Panel {
                     if std::mem::take(&mut self.dropped) {
                         self.resync()?;
                     }
+                    self.pick();
                     let time = e.as_ref().time;
                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
                     let x = (self.raw.0 - self.x_range.0) as f32 / span(self.x_range) * w;
                     let y = (self.raw.1 - self.y_range.0) as f32 / span(self.y_range) * h;
                     match (self.was_down, self.down) {
-                        (false, true) => out.push(Event::Touch(Touch::Down(x, y), at)),
+                        (false, true) => {
+                            let _ = skyward_sys::kmsg(&format!("touch down at {x:.0},{y:.0}"));
+                            out.push(Event::Touch(Touch::Down(x, y), at));
+                        }
                         (true, true) if self.moved => out.push(Event::Touch(Touch::Move(x, y), at)),
                         (true, false) => out.push(Event::Touch(Touch::Up, at)),
                         _ => {}
@@ -160,13 +226,23 @@ impl Panel {
                 }
                 _ if self.dropped => {}
                 EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slot = v,
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) if self.slot == 0 => self.down = v >= 0,
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) if self.slot == 0 => {
-                    self.raw.0 = v;
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => {
+                    if let Some(id) = self.ids.get_mut(usize::try_from(self.slot).unwrap_or(0)) {
+                        *id = v;
+                    }
+                }
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => {
+                    let at = usize::try_from(self.slot).unwrap_or(0);
+                    if let Some(x) = self.xs.get_mut(at) {
+                        *x = v;
+                    }
                     self.moved = true;
                 }
-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) if self.slot == 0 => {
-                    self.raw.1 = v;
+                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => {
+                    let at = usize::try_from(self.slot).unwrap_or(0);
+                    if let Some(y) = self.ys.get_mut(at) {
+                        *y = v;
+                    }
                     self.moved = true;
                 }
                 _ => {}
@@ -244,6 +320,7 @@ impl Inputs {
                 .is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_POSITION_X) && a.contains(AbsoluteAxisCode::ABS_MT_POSITION_Y));
             let keys = dev.supported_keys().is_some_and(|k| KEYS.iter().any(|c| k.contains(*c)));
             eprintln!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?"));
+            let _ = skyward_sys::kmsg(&format!("input {}: {:?} direct={direct} multitouch={mt} keys={keys}", path.display(), dev.name().unwrap_or("?")));
             if direct && mt && self.panel.is_none() && (!vivo_touch || dev.name() == Some("vivo_ts")) {
                 self.wakeful.add(dev.as_raw_fd())?;
                 self.panel = Some(Panel::new(path, dev)?);

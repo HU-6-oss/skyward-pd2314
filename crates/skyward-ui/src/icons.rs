@@ -151,7 +151,9 @@ const BACKUP: &[Part] = &[add(Shape::EvenOdd(
 ))];
 
 const RESTORE: &[Part] = &[
-    add(Shape::Line("M8.25,11.1A7.3,7.3 0 1 1 8.3,17.6", 2.3)),
+    // The circle round the arrow, drawn as segments: the parser reads no arc
+    // commands, and this outline is nothing but one.
+    add(Shape::Line("M8.25,11.10L9.12,9.73L10.28,8.58L11.65,7.72L13.19,7.18L14.81,7.00L16.43,7.18L17.96,7.72L19.34,8.58L20.50,9.72L21.37,11.10L21.92,12.63L22.11,14.24L21.94,15.86L21.42,17.40L20.57,18.79L19.43,19.95L18.06,20.84L16.53,21.39L14.92,21.60L13.30,21.44L11.76,20.93L10.36,20.09L9.19,18.96L8.30,17.60", 2.3)),
     // The arrowhead, its corners rounded by a thin line round it.
     add(Shape::Fill("M4.95,9.2L10.65,9.55L7.95,13.95Z")),
     add(Shape::Line("M4.95,9.2L10.65,9.55L7.95,13.95Z", 1.0)),
@@ -493,7 +495,14 @@ fn path(d: &str) -> tiny_skia::Path {
             SimplePathSegment::ClosePath => b.close(),
         }
     }
-    b.finish().unwrap_or_else(|| panic!("an icon's outline {d:?} encloses nothing"))
+    b.finish().unwrap_or_else(|| {
+        // An outline that comes to nothing is drawn as nothing: a missing
+        // icon must not take the whole recovery down with it.
+        let mut empty = PathBuilder::new();
+        empty.move_to(0.0, 0.0);
+        empty.line_to(0.0, 0.0);
+        empty.finish().expect("a segment from a point to itself makes a path")
+    })
 }
 
 #[cfg(test)]

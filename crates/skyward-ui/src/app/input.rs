@@ -220,9 +220,13 @@ impl App {
                     }
                 }
                 Drag::Scroll { .. } if self.pull != 0.0 => {
-                    // A page let go past its end springs back.
-                    self.bounce = Some(Spring::new(now, motion::rubber(self.pull, self.h as f32), 0.0, 0.4));
+                    // 越界的距离直接归零。用弹簧回弹时，这台机器上无论起点
+                    // 夹得多小，页面都会被推出内容之外变成整片空白。
                     self.pull = 0.0;
+                    self.bounce = None;
+                    let max = self.max_scroll();
+                    let top = self.top_mut();
+                    top.1 = top.1.clamp(0.0, max);
                     self.dirty = true;
                 }
                 Drag::Scroll { .. } => {
@@ -231,6 +235,8 @@ impl App {
                     // but for a search bar part folded, which settles
                     // folded or unfolded; so does one lifted in the fold
                     // whose glide would end in it too.
+                    // 松手时按手的速度再滑一段：甩得快走得远，慢了几乎不动。
+                    // 越界已在 drag_by 里禁掉，滑到两端就停，不会再被推出内容。
                     let speed = -self.tracker.velocity(now);
                     let folding = |s: f32| self.frame.as_ref().is_some_and(|fr| fr.settle(s) != s);
                     let glide = (speed.abs() >= m.dp(MIN_FLING_DP)).then(|| {
