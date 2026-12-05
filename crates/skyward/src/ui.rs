@@ -3333,6 +3333,12 @@ impl Pages<'_> {
         read_details(self.cfg, &mut self.info, &mut self.unread.details)?;
         self.fastboot = false;
         self.app.enter_recovery();
+        // 从 fastboot 回到页面，等于从菜单启动一次：开关开着就自己把 data 开
+        // 起来，不再问一遍。fastbootd 不挂分区，所以这时 data 一定是关着的。
+        if keeps_credential(self.cfg) && self.app.state.data == Data::Closed {
+            self.app.opening_data();
+            self.decryptor = Some(Decryptor::start(decrypt::Job::Open)?);
+        }
         if let Some(w) = self.systems_worker.as_mut() {
             w.send(systems::Task::Resume);
         }
