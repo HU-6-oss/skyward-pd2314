@@ -1,5 +1,10 @@
 ![Skyward Recovery](assets/hero.jpg)
 
+> **本仓库是 iQOO Z8（vivo PD2314 / 天玑 8200）的移植分支，不是原版 Skyward。**
+> 代码在 [`pd2314` 分支](https://github.com/HU-6-oss/skyward/tree/pd2314)，移植说明见
+> [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)：这台机器没有 recovery 分区，
+> Skyward 装在 `vendor_boot` 里。
+
 # Skyward
 
 [English](README.md) | 简体中文

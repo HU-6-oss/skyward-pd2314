@@ -1,5 +1,10 @@
 ![Skyward Recovery](assets/hero.jpg)
 
+> **This fork carries the iQOO Z8 (vivo PD2314, Dimensity 8200) port, not plain Skyward.**
+> The work is on the [`pd2314` branch](https://github.com/HU-6-oss/skyward/tree/pd2314);
+> see [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md). This phone has no recovery
+> partition: Skyward lives in `vendor_boot`.
+
 # Skyward
 
 English | [简体中文](README.zh-CN.md)
