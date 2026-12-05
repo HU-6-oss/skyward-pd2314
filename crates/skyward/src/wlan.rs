@@ -27,6 +27,86 @@ use std::time::{Duration, Instant};
 /// write.
 const FIRMWARE: &str = "/etc/firmware";
 
+/// How many networks the file keeps: the one joined last, and those before
+/// it, newest first.
+const KEPT_MAX: usize = 8;
+
+/// A network kept for the next start: what it takes to join it again.
+#[derive(Clone)]
+struct Saved {
+    ssid: Vec<u8>,
+    name: String,
+    security: Security,
+    password: String,
+}
+
+/// The name the file gives `security`.
+fn security_name(security: Security) -> &'static str {
+    match security {
+        Security::Open => "open",
+        Security::Owe => "owe",
+        Security::Sae => "sae",
+        Security::PskSae => "psk-sae",
+        _ => "psk",
+    }
+}
+
+/// What the file's name for `security` stands for; one it does not know is
+/// none.
+fn security_of(name: &str) -> Option<Security> {
+    match name {
+        "open" => Some(Security::Open),
+        "owe" => Some(Security::Owe),
+        "psk" => Some(Security::Psk),
+        "sae" => Some(Security::Sae),
+        "psk-sae" => Some(Security::PskSae),
+        _ => None,
+    }
+}
+
+/// The networks `path` holds, newest first; a block that does not read is
+/// left out, and a file that is not there holds none.
+fn read_saved(path: &Path) -> Vec<Saved> {
+    let mut saved = Vec::new();
+    let Ok(text) = fs::read_to_string(path) else { return saved };
+    for block in text.split("\n\n") {
+        let (mut ssid, mut name, mut security, mut password) = (None, None, None, None);
+        for line in block.lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key {
+                "ssid" => ssid = hex::decode(value).ok(),
+                "name" => name = hex::decode(value).ok().and_then(|b| String::from_utf8(b).ok()),
+                "security" => security = security_of(value),
+                "password" => password = hex::decode(value).ok().and_then(|b| String::from_utf8(b).ok()),
+                _ => {}
+            }
+        }
+        if let (Some(ssid), Some(name), Some(security), Some(password)) = (ssid, name, security, password) {
+            saved.push(Saved { ssid, name, security, password });
+        }
+    }
+    saved
+}
+
+/// Write `saved` into `path`, the file only its owner may read.
+fn write_saved(path: &Path, saved: &[Saved]) -> Result<()> {
+    let mut text = String::new();
+    for s in saved {
+        text.push_str(&format!(
+            "ssid={}\nname={}\nsecurity={}\npassword={}\n\n",
+            hex::encode(&s.ssid),
+            hex::encode(s.name.as_bytes()),
+            security_name(s.security),
+            hex::encode(s.password.as_bytes())
+        ));
+    }
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    fs::write(path, text).with_context(|| format!("write {}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).with_context(|| format!("set {} aside", path.display()))
+}
+
 /// Where a partition a firmware file is read from is mounted meanwhile.
 const PARTITIONS: &str = "/skyward/wlan";
 
@@ -65,6 +145,9 @@ pub enum Command {
     Scan,
     Join { ssid: Vec<u8>, name: String, security: Security, password: String },
     Leave,
+    /// Keep the network joined now for the next start, as the password
+    /// page's switch asks.
+    Keep,
 }
 
 /// What comes to the thread: a command, how asking for an address went,
@@ -106,7 +189,21 @@ impl Worker {
         let (inbox, asked) = worker::telling().context("make the WLAN thread's inbox")?;
         let back = inbox.clone();
         let worker = worker::Worker::start("wlan", move |tell| {
-            let mut s = Station { cfg, modules, libraries, servers, state: Wlan::default(), running: None, back, tell };
+            let remember = cfg.remember.as_deref().map(PathBuf::from);
+            let mut s = Station {
+                cfg,
+                modules,
+                libraries,
+                servers,
+                state: Wlan::default(),
+                running: None,
+                back,
+                tell,
+                remember,
+                saved: Vec::new(),
+                password: String::new(),
+                tried: false,
+            };
             s.run(&asked);
         })?;
         Ok(Worker { inbox, worker })
@@ -204,10 +301,29 @@ struct Station {
     /// network reaches, answers to: the thread's own inbox.
     back: Teller<Inbox>,
     tell: Teller<Report>,
+    /// Where the network to be kept is written: the file's presence is the
+    /// password page's switch.
+    remember: Option<PathBuf>,
+    /// The networks kept, newest first, as the WLAN came up.
+    saved: Vec<Saved>,
+    /// The password the network chosen is joined with, to keep once it
+    /// opens.
+    password: String,
+    /// Whether the kept network has been tried since the WLAN came up.
+    tried: bool,
 }
 
 impl Station {
     fn run(&mut self, asked: &worker::Told<Inbox>) {
+        // 开关开着而且记过网络：WLAN 一起床就拉起来，扫一遍自己连回去。
+        if let Some(path) = self.remember.clone().filter(|p| p.exists()) {
+            self.saved = read_saved(&path);
+            if !self.saved.is_empty() {
+                let _ = skyward_sys::kmsg(&format!("{} networks are kept; the WLAN comes up to join one", self.saved.len()));
+                self.on();
+                self.command(Command::Scan);
+            }
+        }
         let mut told = self.state.clone();
         loop {
             let mut fds = vec![libc::pollfd { fd: asked.fd(), events: libc::POLLIN, revents: 0 }];
@@ -259,6 +375,7 @@ impl Station {
             }
             Command::Join { ssid, name, security, password } => {
                 self.unaddress();
+                self.password = password.clone();
                 let mut joined = Joined { ssid, name, security, stage: Stage::Joining };
                 if let Err(e) = self.join(&joined, &password) {
                     let _ = skyward_sys::kmsg(&format!("joining {} failed: {e:#}", joined.name));
@@ -266,6 +383,7 @@ impl Station {
                 }
                 self.state.joined = Some(joined);
             }
+            Command::Keep => self.keep_network(),
             Command::Leave => {
                 self.unaddress();
                 if let Some(r) = &self.running
@@ -397,7 +515,50 @@ impl Station {
         }
         self.state.networks = wlan::networks(&found);
         r.found = found;
+        self.rejoin();
         Ok(())
+    }
+
+    /// 扫完这一遍：记着的网络在附近就连回去，开机起来只试这一次，连不上就
+    /// 留给页面上手动点。
+    fn rejoin(&mut self) {
+        if self.tried || self.state.joined.is_some() {
+            return;
+        }
+        let Some(found) = self.running.as_ref().map(|r| r.found.clone()) else { return };
+        self.tried = true;
+        let Some(saved) = self.saved.iter().find(|s| found.iter().any(|b| b.ssid == s.ssid)).cloned() else { return };
+        let joined = Joined { ssid: saved.ssid.clone(), name: saved.name.clone(), security: saved.security, stage: Stage::Joining };
+        self.password = saved.password.clone();
+        if let Err(e) = self.join(&joined, &saved.password) {
+            let _ = skyward_sys::kmsg(&format!("joining the kept network {} failed: {e:#}", joined.name));
+            return;
+        }
+        let _ = skyward_sys::kmsg(&format!("the kept network {} is joined again", joined.name));
+        self.state.joined = Some(joined);
+    }
+
+    /// 连上并拿到地址了：开关开着就把这个网络写进文件，下次开机自己连。
+    fn keep_network(&mut self) {
+        let Some(path) = self.remember.clone() else { return };
+        if !path.exists() {
+            return;
+        }
+        let Some(j) = self.state.joined.clone() else { return };
+        let kept = Saved { ssid: j.ssid.clone(), name: j.name.clone(), security: j.security, password: self.password.clone() };
+        let others: Vec<Saved> = self.saved.iter().filter(|s| s.ssid != kept.ssid).cloned().collect();
+        let mut list = vec![kept];
+        list.extend(others);
+        list.truncate(KEPT_MAX);
+        match write_saved(&path, &list) {
+            Ok(()) => {
+                let _ = skyward_sys::kmsg(&format!("{} is kept for the next start", j.name));
+                self.saved = list;
+            }
+            Err(e) => {
+                let _ = skyward_sys::kmsg(&format!("the network could not be kept: {e:#}"));
+            }
+        }
     }
 
     fn joining(&mut self, told: &Told) {
@@ -500,6 +661,8 @@ impl Station {
             self.probe(dns);
         }
         self.poll_link();
+        // 连上而且拿到地址了，密码是对的：开关开着就把它记下来。
+        self.keep_network();
     }
 
     /// Look how far the network joined reaches, on a thread of its own, the

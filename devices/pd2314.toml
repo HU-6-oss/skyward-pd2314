@@ -80,6 +80,8 @@ supplicant = "/vendor/bin/hw/wpa_supplicant"
 # 要它），这个库只在 /apex/com.android.vndk.v31/lib64 里，recovery 不会自动把它加进搜索路径。
 libraries = ["/vendor/lib64", "/system/lib64", "/apex/com.android.vndk.v31/lib64"]
 service = "android.hardware.wifi.supplicant.ISupplicant/default"
+# 记住密码的开关与它背后的文件：文件在就是开着，内容是最近连过的网络。
+remember = "/mnt/vendor/persist/skyward-wlan"
 # 原厂系统判断"这个网通不通"用的就是这一页。
 probe = "http://wifi.vivo.com.cn/generate_204"
 

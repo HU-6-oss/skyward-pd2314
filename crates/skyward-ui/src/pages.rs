@@ -2548,8 +2548,17 @@ pub fn wlan_password(cx: &Ctx) -> Frame {
     let y = widgets::section_first(&mut c, t, f, top, &network.name);
     let shown = if s.show_password { s.password.clone() } else { "•".repeat(s.password.chars().count()) };
     let (y, caret) = widgets::text_field(&mut c, t, f, y, &shown);
-    let show = widgets::list(&mut c, t, f, y + t.m.card_gap, &[Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password))]);
-    out.extend(hits(&show.rows, &[Action::Toggle(Switch::ShowPassword)]));
+    let mut rows = vec![Row::new(l.pick(texts::wlan::SHOW_PASSWORD)).trail(Trail::Switch(s.show_password))];
+    // 记住密码：下次开机会自己连回这个网络，和原厂密码页上那一组一样。
+    if s.wlan_remember_available {
+        let kept = s.wlan_remember;
+        rows.push(Row::new(l.pick(texts::wlan::REMEMBER)).subtitle(l.pick(texts::wlan::REMEMBER_NOTE)).trail(Trail::Switch(kept)));
+    }
+    let show = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
+    out.extend(hits(&show.rows[..1], &[Action::Toggle(Switch::ShowPassword)]));
+    if rows.len() > 1 {
+        out.push(Hit { rect: show.rows[1], action: Action::RememberWlan(!s.wlan_remember) });
+    }
     keyboard_hits(&mut c, t, f, s, l.pick(texts::wlan::CONNECT), &mut out);
     Frame { caret: Some(caret), ..Frame::new(t, c, out, l.pick(texts::wlan::ENTER_PASSWORD), top) }
 }

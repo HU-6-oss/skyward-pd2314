@@ -469,6 +469,9 @@ security_title = "Security"
 password = "Password"
 enter_password = "Enter password"
 show_password = "Show password"
+remember = "Remember the password"
+# 记住密码开关下面那行小字。
+remember_note = "This network is joined again on the next start."
 # The keyboard's key that joins the network.
 connect = "Connect"
 details = "Network details"

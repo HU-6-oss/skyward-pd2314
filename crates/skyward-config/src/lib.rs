@@ -150,6 +150,11 @@ pub struct Wlan {
     /// The page the stock system asks over plain HTTP to tell whether a
     /// network reaches the internet, which answers 204 with nothing.
     pub probe: String,
+    /// Where the network joined with a remembered password is kept, when the
+    /// password page's switch says to keep it: the file's presence is the
+    /// switch, and what it holds is the network.
+    #[serde(default)]
+    pub remember: Option<String>,
 }
 
 /// A value written to a file, such as a switch in sysfs.

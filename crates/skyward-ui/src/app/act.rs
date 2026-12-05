@@ -27,6 +27,11 @@ impl App {
                 self.refresh();
                 return vec![Effect::Remember(on)];
             }
+            Action::RememberWlan(on) => {
+                self.state.wlan_remember = on;
+                self.refresh();
+                return vec![Effect::RememberWlan(on)];
+            }
             Action::Skip => {
                 self.leave(true);
                 if self.stack.len() > 1 {

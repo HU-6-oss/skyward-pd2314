@@ -466,21 +466,26 @@ fn lock_mark(t: &Theme, open: bool, right: f32, cy: f32, ink: Rgba) -> (Canvas, 
 
 // The Wi-Fi icon in the status bar, in dp: the room left of it, and the box
 // it fills.
-const FAN_GAP_DP: f32 = 7.0;
-/// The box the Wi-Fi icon fills in the status bar, in dp.
-const FAN_GLYPH_DP: f32 = 15.0;
+const FAN_GAP_DP: f32 = 5.0;
+/// The box the Wi-Fi icon fills in the status bar, in dp: the stock glyph's
+/// ink takes 14.12 of its 28 units in height, so this box leaves it as tall
+/// as the battery beside it and a little wider.
+const FAN_GLYPH_DP: f32 = 22.0;
+/// How far below the bar's middle the icon's ink is put, in dp, so that its
+/// dot sits on the line the battery's middle and the lock's body keep.
+const FAN_DROP_DP: f32 = 0.55;
 
 /// The network joined, left of `right` and on the bar's middle `cy`: the
 /// fan, its arcs lit as far as the signal reaches, and the arrows out and
 /// in, each lit while data goes that way. Returns where it starts.
-fn wlan_mark(c: &mut Canvas, t: &Theme, w: &WlanMark, right: f32, cy: f32, ink: Rgba) -> f32 {
+fn wlan_mark(c: &mut Canvas, t: &Theme, _w: &WlanMark, right: f32, cy: f32, ink: Rgba) -> f32 {
     let m = &t.m;
     let side = m.dp(FAN_GLYPH_DP);
     // 原厂状态栏的 Wi-Fi 就是设置里那颗图标：直接用它。原来那三段弧在这块屏上
     // 会碎成点，看着像没连网；旁边那对上下箭头（round_triangle）也会被填成一条
     // 横贯右半屏的灰线，所以只留图标本身。
     let fx = right - m.dp(FAN_GAP_DP) - side / 2.0;
-    icons::glyph(c, Icon::Wlan, fx, cy, side, ink);
+    icons::glyph(c, Icon::Wlan, fx, cy + m.dp(FAN_DROP_DP), side, ink);
     fx - side / 2.0
 }
 

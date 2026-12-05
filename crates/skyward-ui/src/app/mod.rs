@@ -242,6 +242,9 @@ pub enum Action {
     /// Keep the screen lock that opened the user's files for the next start,
     /// or stop keeping it.
     Remember(bool),
+    /// Keep the network joined with a password for the next start, or stop
+    /// keeping it.
+    RememberWlan(bool),
     Back,
     Theme { dark: bool },
     Toggle(Switch),
@@ -438,6 +441,8 @@ pub enum Effect {
     FileTransfer(bool),
     /// Keep the screen lock that opened the user's files, or forget it.
     Remember(bool),
+    /// Keep the network joined with a password, or forget it.
+    RememberWlan(bool),
     /// Start receiving a package over USB.
     Sideload,
     /// Start installing the file at this path from the top of a place,

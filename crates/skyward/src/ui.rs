@@ -1060,6 +1060,36 @@ fn keeps_credential(cfg: &DeviceConfig) -> bool {
     cfg.data.remember.as_deref().map(|path| Path::new(path).exists()).unwrap_or(false)
 }
 
+/// Where the network joined with a remembered password is kept, as the
+/// configuration names it.
+fn wlan_remember_path(cfg: &DeviceConfig) -> Option<&Path> {
+    cfg.wlan.as_ref()?.remember.as_deref().map(Path::new)
+}
+
+/// Whether a network is to be kept: the switch was turned on, even if none
+/// has been joined since.
+fn keeps_wlan(cfg: &DeviceConfig) -> bool {
+    wlan_remember_path(cfg).is_some_and(|path| path.exists())
+}
+
+/// Turn the switch on, which is the file being there, or off, which forgets
+/// the network joined under it.
+fn remember_wlan(cfg: &DeviceConfig, on: bool) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(path) = wlan_remember_path(cfg) else { return Ok(()) };
+    if !on {
+        let _ = fs::remove_file(path);
+        skyward_sys::kmsg("the network kept for the next start is forgotten")?;
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    fs::write(path, b"").with_context(|| format!("write {}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).with_context(|| format!("set {} aside", path.display()))?;
+    skyward_sys::kmsg(&format!("a network is to be kept in {} for the next start", path.display()))
+}
+
 /// Forget the kept screen lock: it did not open the user's files again.
 fn forget_credential(cfg: &DeviceConfig) {
     if let Some(path) = cfg.data.remember.as_deref()
@@ -1301,6 +1331,8 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, r
     // 记住密码的开关与它背后的文件对齐：文件在，就是开着的。
     pages.app.state.remember = keeps_credential(cfg);
     pages.app.state.remember_available = cfg.data.remember.is_some();
+    pages.app.state.wlan_remember = keeps_wlan(cfg);
+    pages.app.state.wlan_remember_available = wlan_remember_path(cfg).is_some();
     pages.app.refresh();
     pages.begin()?;
     // The phone sleeps while its screen is off and nothing needs it awake.
@@ -2874,6 +2906,16 @@ impl Pages<'_> {
             Effect::InstallSystem { size } => self.installer.as_ref().context("no installer holds a system")?.install_system(size),
             // The decrypt page shows meanwhile that the work is
             // under way, and takes nothing more until it is done.
+            Effect::RememberWlan(on) => {
+                remember_wlan(self.cfg, on)?;
+                self.app.state.wlan_remember = on;
+                self.app.refresh();
+                // 打开时把这会儿已经连着的网络立刻写进去；还没连过的，等它
+                // 连上时 WLAN 线程自己会写。
+                if on && let Ok(worker) = wlan_worker(&self.wlan) {
+                    worker.send(wlan::Command::Keep);
+                }
+            }
             Effect::Remember(on) => {
                 // 开关打开时记下这次用的密码；还不知道密码（data 自己解开的）
                 // 就先只记一个「要记住」，等下次输密码时再写进去。

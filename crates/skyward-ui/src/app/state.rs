@@ -120,6 +120,12 @@ pub struct State {
     /// Whether this phone's configuration keeps a screen lock at all, which
     /// the switch is shown for.
     pub remember_available: bool,
+    /// Whether the network joined with a password is kept for the next
+    /// start, which the WLAN page's switch sets.
+    pub wlan_remember: bool,
+    /// Whether this phone's configuration keeps a network at all, which the
+    /// switch is shown for.
+    pub wlan_remember_available: bool,
     /// What is typed in the search field.
     pub search: String,
     /// The on-screen keyboard's layer.
@@ -253,6 +259,8 @@ impl Default for State {
             code: String::new(),
             remember: false,
             remember_available: false,
+            wlan_remember: false,
+            wlan_remember_available: false,
             search: String::new(),
             layer: Layer::Letters,
             held: None,
