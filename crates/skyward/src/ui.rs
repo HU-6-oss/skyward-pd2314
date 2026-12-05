@@ -1333,6 +1333,8 @@ pub fn run(cfg: &DeviceConfig, programs: &[Service], font: &Path, mono: &Path, r
     pages.app.state.remember_available = cfg.data.remember.is_some();
     pages.app.state.wlan_remember = keeps_wlan(cfg);
     pages.app.state.wlan_remember_available = wlan_remember_path(cfg).is_some();
+    // 高通才有 EDL；联发科走的是它自己的 boot ROM，重启页就不该列这一项。
+    pages.app.state.edl = cfg.device.edl;
     pages.app.refresh();
     pages.begin()?;
     // The phone sleeps while its screen is off and nothing needs it awake.

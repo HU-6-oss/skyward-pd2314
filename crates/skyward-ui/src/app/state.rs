@@ -126,6 +126,9 @@ pub struct State {
     /// Whether this phone's configuration keeps a network at all, which the
     /// switch is shown for.
     pub wlan_remember_available: bool,
+    /// Whether the reboot page offers EDL, which a phone without one does
+    /// not.
+    pub edl: bool,
     /// What is typed in the search field.
     pub search: String,
     /// The on-screen keyboard's layer.
@@ -261,6 +264,7 @@ impl Default for State {
             remember_available: false,
             wlan_remember: false,
             wlan_remember_available: false,
+            edl: true,
             search: String::new(),
             layer: Layer::Letters,
             held: None,

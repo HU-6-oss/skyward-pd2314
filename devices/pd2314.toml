@@ -12,6 +12,8 @@ ab = true
 soc = { hans = "联发科 天玑 8200", hant = "聯發科 天璣 8200", en = "MediaTek Dimensity 8200" }
 # ro.vivo.build.version = PD2314C_A_14.1.16.0.W10
 os_version_prop = "ro.vivo.build.version"
+# 联发科没有 EDL（那是高通的 9008）：本机对应的是 BROM/PreLoader，重启页不列。
+edl = false
 
 [display]
 width = 1080

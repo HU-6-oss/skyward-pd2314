@@ -315,6 +315,10 @@ pub struct Device {
     /// System property that carries the vendor OS version.
     #[serde(default = "default_os_version_prop")]
     pub os_version_prop: String,
+    /// Whether the reboot page offers EDL, which only a Qualcomm phone has:
+    /// a MediaTek one enters its own download mode from the boot ROM.
+    #[serde(default = "default_true")]
+    pub edl: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

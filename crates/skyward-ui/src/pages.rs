@@ -746,10 +746,12 @@ pub fn reboot(cx: &Ctx) -> Frame {
     let mut out = Vec::new();
     let top = t.m.content_top;
     let mut y = widgets::section_first(&mut c, t, f, top, l.pick(texts::reboot::TO));
-    let rows: Vec<Row> = REBOOT_TARGETS
+    // EDL 是高通才有的：这台没有，就别列出来。
+    let shown: Vec<usize> = (0..TARGETS.len()).filter(|&k| s.edl || !matches!(TARGETS[k], Target::Edl)).collect();
+    let rows: Vec<Row> = shown
         .iter()
-        .enumerate()
-        .map(|(k, &(title, sub))| {
+        .map(|&k| {
+            let (title, sub) = REBOOT_TARGETS[k];
             let r = Row::new(l.pick(title)).trail(Trail::Check(s.reboot == k));
             match sub {
                 Some(text) => r.subtitle(l.pick(text)),
@@ -758,7 +760,7 @@ pub fn reboot(cx: &Ctx) -> Frame {
         })
         .collect();
     let targets = widgets::list(&mut c, t, f, y, &rows);
-    let picks: Vec<Action> = (0..TARGETS.len()).map(Action::RebootTarget).collect();
+    let picks: Vec<Action> = shown.into_iter().map(Action::RebootTarget).collect();
     out.extend(hits(&targets.rows, &picks));
     y = targets.bottom;
     if let Some(slot) = cx.info.slot {
