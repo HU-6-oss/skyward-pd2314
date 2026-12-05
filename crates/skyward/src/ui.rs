@@ -277,8 +277,130 @@ fn withhold(transfer: &mut Option<Transfer>, app: &mut App, now: u64) -> Result<
     }
 }
 
+/// fastbootd 起来之后、碰 USB 之前，会同步地向 HIDL 要 health HAL：要不到就
+/// 一直等下去（日志停在 `Unable to get AIDL health service, trying HIDL...`
+/// 之后没有下文），ep0 因此永远不开，内核也就不肯收 UDC，端口绑不上，页面上
+/// 便一直是“未连接电脑”。recovery 里没有谁去跑这个服务，Skyward 自己把它拉
+/// 起来：它的二进制和库都在 /vendor 里，而 fastboot 模式下这些分区是不挂的
+/// （fastbootd 要重写 super），所以只为它挂一下，起来之后马上卸掉。
+fn start_health_hal(slot: Option<skyward_vab::Slot>) -> Result<()> {
+    const SERVICE: &str = "/vendor/bin/hw/android.hardware.health@2.1-service";
+    let running = fs::read_dir("/proc")?.flatten().any(|entry| {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else { return false };
+        let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+        // cmdline 以 NUL 分隔，第一段就是命令本身
+        cmdline.split(|b| *b == 0).next().is_some_and(|argv0| argv0 == SERVICE.as_bytes())
+    });
+    if running {
+        return Ok(());
+    }
+    // The service's binary and libraries live in /vendor, which fastboot leaves
+    // unmounted: fastbootd is to rewrite super. Mount the slot just for it, and
+    // let the rest of super go again once it is running.
+    if Path::new(SERVICE).exists() {
+        return spawn_quiet(SERVICE);
+    }
+    let Some(slot) = slot else { return Ok(()) };
+    skyward_vab::mount_partitions(slot).context("mount the slot to take up the health service")?;
+    let spawned = spawn_quiet(SERVICE);
+    // 库都装载好了再把分区放开，super 留给 fastbootd。服务自己从 /vendor 里
+    // 跑着，那一份放不开，super 里其余的分区都放掉。
+    std::thread::sleep(Duration::from_millis(800));
+    match skyward_vab::mounted_partitions(slot) {
+        Ok(mounted) => {
+            for m in mounted.iter().rev() {
+                let base = m.partition.strip_suffix(slot.suffix()).unwrap_or(m.partition.as_str());
+                if base == "vendor" {
+                    continue;
+                }
+                if let Err(e) = skyward_vab::unmount_one(slot, base) {
+                    skyward_sys::kmsg(&format!("{} stayed mounted for fastbootd: {e:#}", m.partition))?;
+                }
+            }
+        }
+        Err(e) => skyward_sys::kmsg(&format!("the slot's mounts could not be read back: {e:#}"))?,
+    }
+    spawned?;
+    skyward_sys::kmsg("the health service fastbootd waits for is up")?;
+    // 注册要一点时间，fastbootd 一秒试一次，等它一下。
+    std::thread::sleep(Duration::from_millis(800));
+    Ok(())
+}
+
+/// Start `service` off the recovery's own port, its talk going nowhere.
+fn spawn_quiet(service: &str) -> Result<()> {
+    std::process::Command::new(service)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("start {service}"))?;
+    Ok(())
+}
+
 /// Whether the phone's fastbootd runs, as init tells it, and how far a
 /// computer has the port, as the USB controller tells it.
+/// 重新挂一次 fastboot 的 functionfs：原厂 init 在 `on fs` 挂的那次，到进
+/// fastboot 的时候实例可能已经收回，fastbootd 打开 ep0 会失败，端口就绑不上。
+fn fresh_fastboot_ffs() -> Result<()> {
+    use skyward_block::mount;
+    let at = Path::new("/dev/usb-ffs/fastboot");
+    if mount::is_mount_point(at)? {
+        mount::umount(at).with_context(|| format!("unmount {}", at.display()))?;
+    }
+    fs::create_dir_all(at).with_context(|| format!("make {}", at.display()))?;
+    mount::mount(
+        Path::new("fastboot"),
+        at,
+        "functionfs",
+        &["rmode=0770".to_string(), "fmode=0660".to_string(), "uid=1000".to_string(), "gid=1000".to_string()],
+    )
+    .with_context(|| format!("mount functionfs on {}", at.display()))?;
+    skyward_sys::kmsg("the fastboot functionfs is mounted afresh")?;
+    Ok(())
+}
+
+/// 把 fastboot 这个功能自己绑到端口上。init 那条规则要等 `sys.usb.ffs.ready=1`，
+/// 而这台机器的 fastbootd 不置这个属性；并且 fastbootd 打开 ep0 之前，内核会拒收
+/// UDC 的绑定（f_fs 还没准备好）。所以这里自己 symlink，然后反复写 UDC，直到内核
+/// 接下来为止。
+fn bind_fastboot_port() -> Result<()> {
+    let g = "/config/usb_gadget/g1";
+    let _ = skyward_sys::set_prop("sys.usb.ffs.ready", "1");
+    let _ = fs::write(format!("{g}/idProduct"), "0x4EE0");
+    let _ = fs::write(format!("{g}/configs/b.1/strings/0x409/configuration"), "fastboot");
+    let link = format!("{g}/configs/b.1/f1");
+    let want = Path::new(g).join("functions/ffs.fastboot");
+    if fs::read_link(&link).map(|p| p != want).unwrap_or(true) {
+        let _ = fs::remove_file(&link);
+        let _ = std::os::unix::fs::symlink(&want, &link);
+    }
+    let Some(udc) = skyward_sys::prop("sys.usb.controller").or_else(|| skyward_sys::prop("ro.boot.usbcontroller")) else {
+        skyward_sys::kmsg("the port knows no controller to bind fastboot to")?;
+        return Ok(());
+    };
+    for i in 0..20 {
+        let bound = fs::read_to_string(format!("{g}/UDC")).is_ok_and(|s| s.trim() == udc);
+        if bound {
+            let _ = skyward_sys::set_prop("sys.usb.state", "fastboot");
+            skyward_sys::kmsg(&format!("fastboot is bound to {udc} after {} ms", i * 500))?;
+            return Ok(());
+        }
+        let _ = fs::write(format!("{g}/UDC"), &udc);
+        if i % 2 == 1 {
+            skyward_sys::kmsg(&format!(
+                "fastboot bind try {i}: ffs ready {:?}, state {:?}, udc {:?}",
+                skyward_sys::prop("sys.usb.ffs.ready"),
+                skyward_sys::prop("sys.usb.state"),
+                fs::read_to_string(format!("{g}/UDC")).map(|s| s.trim().to_string()).unwrap_or_default()
+            ))?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    skyward_sys::kmsg(&format!("the port would not take fastboot on {udc}"))?;
+    Ok(())
+}
+
 fn fastboot_status() -> Result<(bool, UsbLink)> {
     let running = skyward_sys::prop("init.svc.fastbootd").as_deref() == Some("running");
     Ok((running, usb_link()?))
@@ -1425,9 +1547,54 @@ impl<'a> Pages<'a> {
             }
         }
         if fastboot {
-            if let Err(e) = skyward_sys::usb::switch("fastboot", USB_TIMEOUT) {
-                skyward_sys::kmsg(&format!("fastbootd has not taken the port: {e:#}"))?;
-                app.report(&format!("{e:#}"), monotonic_ms());
+            // fastbootd 卡在 health HAL 上，ep0 就永远不开，端口绑不上，页面上
+            // 便一直是“未连接电脑”。先把它等的那个服务拉起来。
+            if let Err(e) = start_health_hal(info.slot) {
+                skyward_sys::kmsg(&format!("the health service fastbootd waits for did not start: {e:#}"))?;
+            }
+            // 端口先放下：init 的 none 规则会停掉 adbd 与 fastbootd，并把 UDC
+            // 解绑，之后才轮得到 fastboot 的功能挂上去。
+            let mut why = None;
+            if let Err(e) = skyward_sys::usb::set("none", USB_TIMEOUT) {
+                why = Some(format!("{e:#}"));
+            }
+            // 原厂 init 在 on fs 挂的那次 functionfs，可能已被上一次的
+            // fastbootd 收走；重挂一遍，给它一个干净的实例。
+            if let Err(e) = fresh_fastboot_ffs() {
+                skyward_sys::kmsg(&format!("fastboot functionfs not remounted: {e:#}"))?;
+            }
+            let _ = skyward_sys::set_prop("sys.usb.config", "fastboot");
+            // f_fs 是不是真的准备好了，看 fastbootd 有没有把描述符写进 ep0：
+            // 写进去了，内核才会在这个实例里建出 ep1。init 那条规则只把 state
+            // 设成 fastboot，UDC 还空着，所以不能拿 state 当凭据。
+            let ep = Path::new("/dev/usb-ffs/fastboot/ep1");
+            let wait_ep = |tries: usize| -> bool {
+                for _ in 0..tries {
+                    if ep.exists() {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                ep.exists()
+            };
+            let mut opened = wait_ep(25);
+            if !opened {
+                // 上一次的 fastbootd 可能起在 health 之前就停住了，再来一次。
+                let _ = skyward_sys::set_prop("ctl.stop", "fastbootd");
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = skyward_sys::set_prop("ctl.start", "fastbootd");
+                opened = wait_ep(25);
+            }
+            skyward_sys::kmsg(&format!(
+                "fastboot descriptors: ep1 {opened}, fastbootd {:?}, state {:?}, ffs ready {:?}, controller {:?}",
+                skyward_sys::prop("init.svc.fastbootd"),
+                skyward_sys::prop("sys.usb.state"),
+                skyward_sys::prop("sys.usb.ffs.ready"),
+                skyward_sys::prop("sys.usb.controller")
+            ))?;
+            bind_fastboot_port()?;
+            if let Some(why) = why {
+                skyward_sys::kmsg(&format!("the port did not go to none before fastboot: {why}"))?;
             }
             let (running, link) = fastboot_status()?;
             app.set_fastboot(running, link);
