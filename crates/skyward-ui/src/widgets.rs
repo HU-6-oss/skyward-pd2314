@@ -473,20 +473,24 @@ const FAN_GAP_DP: f32 = 5.0;
 const FAN_GLYPH_DP: f32 = 22.0;
 /// How far below the bar's middle the icon's ink is put, in dp, so that its
 /// dot sits on the line the battery's middle and the lock's body keep.
-const FAN_DROP_DP: f32 = 0.55;
+const FAN_DROP_DP: f32 = -0.45;
+/// The room the glyph's outline leaves inside its box, either side, as a
+/// share of the box: the outline spans 19.37 of 28 units.
+const FAN_INK_SLACK: f32 = 0.1541;
 
 /// The network joined, left of `right` and on the bar's middle `cy`: the
-/// fan, its arcs lit as far as the signal reaches, and the arrows out and
-/// in, each lit while data goes that way. Returns where it starts.
+/// stock Wi-Fi icon, as tall as the battery beside it. Returns where its
+/// ink starts.
 fn wlan_mark(c: &mut Canvas, t: &Theme, _w: &WlanMark, right: f32, cy: f32, ink: Rgba) -> f32 {
     let m = &t.m;
     let side = m.dp(FAN_GLYPH_DP);
-    // 原厂状态栏的 Wi-Fi 就是设置里那颗图标：直接用它。原来那三段弧在这块屏上
-    // 会碎成点，看着像没连网；旁边那对上下箭头（round_triangle）也会被填成一条
-    // 横贯右半屏的灰线，所以只留图标本身。
-    let fx = right - m.dp(FAN_GAP_DP) - side / 2.0;
+    // 原厂图标在 28 单位的盒子里，墨迹只占中间 19.37 宽：左右两边各留
+    // (28-19.37)/2/28 ≈ 0.154 个盒子，按盒子摆会凭空多出一截空白。这里按
+    // 墨迹的边缘摆，两边都是和小锁、A 之间一样的 MARK_GAP。
+    let slack = side * FAN_INK_SLACK;
+    let fx = right - m.dp(MARK_GAP_DP) - side / 2.0 + slack;
     icons::glyph(c, Icon::Wlan, fx, cy + m.dp(FAN_DROP_DP), side, ink);
-    fx - side / 2.0
+    fx - side / 2.0 + slack
 }
 
 // How fast data goes, as the stock status bar writes it, in dp: the size
