@@ -464,18 +464,9 @@ fn lock_mark(t: &Theme, open: bool, right: f32, cy: f32, ink: Rgba) -> (Canvas, 
     (knock_out(&shape, &hole, ink), ox as i32, oy as i32, w)
 }
 
-// The network's marks in the status bar, as the stock one draws them, in
-// dp: the arrows' middle in from what is right of them, and the Wi-Fi icon
-// left of the arrows; and the arrows' tips and bases from the fan's point,
-// either half of their width, and how round their tips and other corners
-// are.
-const ARROWS_IN_DP: f32 = 5.57;
-const FAN_LEFT_OF_ARROWS_DP: f32 = 7.0;
-const FAN_POINT_DP: f32 = 6.06;
-const ARROW_UP_DP: (f32, f32) = (-5.46, -2.84);
-const ARROW_DOWN_DP: (f32, f32) = (-2.09, 0.58);
-const ARROW_HALF_DP: f32 = 1.83;
-const ARROW_ROUND_DP: (f32, f32) = (0.63, 0.33);
+// The Wi-Fi icon in the status bar, in dp: the room left of it, and the box
+// it fills.
+const FAN_GAP_DP: f32 = 7.0;
 /// The box the Wi-Fi icon fills in the status bar, in dp.
 const FAN_GLYPH_DP: f32 = 15.0;
 
@@ -484,56 +475,13 @@ const FAN_GLYPH_DP: f32 = 15.0;
 /// in, each lit while data goes that way. Returns where it starts.
 fn wlan_mark(c: &mut Canvas, t: &Theme, w: &WlanMark, right: f32, cy: f32, ink: Rgba) -> f32 {
     let m = &t.m;
-    let dim = t.pal.battery.empty;
-    let ax = right - m.dp(ARROWS_IN_DP);
-    let (fx, point) = (ax - m.dp(FAN_LEFT_OF_ARROWS_DP), cy + m.dp(FAN_POINT_DP));
-    // 原厂状态栏的 Wi-Fi 就是设置里那颗图标：直接用它，不再自己拼三段弧——
-    // 这台机器的屏幕上圆弧会被画成几个孤立的点，看着就是没有图标。
     let side = m.dp(FAN_GLYPH_DP);
+    // 原厂状态栏的 Wi-Fi 就是设置里那颗图标：直接用它。原来那三段弧在这块屏上
+    // 会碎成点，看着像没连网；旁边那对上下箭头（round_triangle）也会被填成一条
+    // 横贯右半屏的灰线，所以只留图标本身。
+    let fx = right - m.dp(FAN_GAP_DP) - side / 2.0;
     icons::glyph(c, Icon::Wlan, fx, cy, side, ink);
-    let half = m.dp(ARROW_HALF_DP);
-    let (tip, corner) = (m.dp(ARROW_ROUND_DP.0), m.dp(ARROW_ROUND_DP.1));
-    let (up, up_base) = (point + m.dp(ARROW_UP_DP.0), point + m.dp(ARROW_UP_DP.1));
-    let (down_base, down) = (point + m.dp(ARROW_DOWN_DP.0), point + m.dp(ARROW_DOWN_DP.1));
-    let out = [(ax, up), (ax + half, up_base), (ax - half, up_base)];
-    round_triangle(c, out, [tip, corner, corner], if w.sending { ink } else { dim });
-    let into = [(ax, down), (ax - half, down_base), (ax + half, down_base)];
-    round_triangle(c, into, [tip, corner, corner], if w.receiving { ink } else { dim });
     fx - side / 2.0
-}
-
-/// A triangle with each corner rounded to its own radius in `radii`.
-fn round_triangle(c: &mut Canvas, corners: [(f32, f32); 3], radii: [f32; 3], color: Rgba) {
-    let centre = ((corners[0].0 + corners[1].0 + corners[2].0) / 3.0, (corners[0].1 + corners[1].1 + corners[2].1) / 3.0);
-    // The normal of the edge from `p` to `q` that points away from the
-    // middle.
-    let outward = |p: (f32, f32), q: (f32, f32)| {
-        let (ex, ey) = (q.0 - p.0, q.1 - p.1);
-        let len = ex.hypot(ey);
-        let n = (ey / len, -ex / len);
-        let mid = ((p.0 + q.0) / 2.0 - centre.0, (p.1 + q.1) / 2.0 - centre.1);
-        if n.0 * mid.0 + n.1 * mid.1 < 0.0 {
-            (-n.0, -n.1)
-        } else {
-            n
-        }
-    };
-    let mut outline = Vec::new();
-    for (i, r) in radii.into_iter().enumerate() {
-        let (p, v, q) = (corners[(i + 2) % 3], corners[i], corners[(i + 1) % 3]);
-        let (a, b) = (outward(p, v), outward(v, q));
-        // The corner's circle sits `r` in from both its edges.
-        let (sx, sy) = (a.0 + b.0, a.1 + b.1);
-        let k = 2.0 * r / (sx * sx + sy * sy);
-        let (ox, oy) = (v.0 - sx * k, v.1 - sy * k);
-        let (from, to) = (a.1.atan2(a.0), b.1.atan2(b.0));
-        let turn = (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        for s in 0..=4 {
-            let at = from + turn * s as f32 / 4.0;
-            outline.push((ox + r * at.cos(), oy + r * at.sin()));
-        }
-    }
-    c.fill_convex(&outline, color);
 }
 
 // How fast data goes, as the stock status bar writes it, in dp: the size
