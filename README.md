@@ -109,9 +109,6 @@ merged, super and the logical partitions in it are not flashed.
 | Device | Codename | Tested system version |
 | --- | --- | --- |
 | iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1 (Android 14) |
-| Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
-| Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
-| REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
 
 The iQOO Z8 is where this branch comes from: its data partition opens in
 recovery, and the screen lock is checked by the Trustonic TEE rather than
@@ -119,55 +116,26 @@ AOSP's software gatekeeper. What that takes on a MediaTek phone that keeps
 its recovery ramdisk in `vendor_boot` and has no recovery partition of its
 own is in [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md).
 
-### 🚧 Under construction
-
-These images are built from each phone's stock firmware and have not been tried
-on the phone. They set up the screen, touch, Wi-Fi and vibration. The programs that
-decrypting the data partition takes are read on the phone from the installed
-system's own init scripts and service descriptions; what is read has been checked
-against each model's stock firmware, and how those programs run on these models has
-not been verified.
-
-| Device | Codename | Built on |
-| --- | --- | --- |
-| 🚧 Xiaomi 13 | `fuxi` | OS3.0.309.0.WMCCNXM (Android 16) |
-| 🚧 Xiaomi 13 Pro | `nuwa` | OS3.0.312.0.WMBCNXM (Android 16) |
-| 🚧 Xiaomi 14 | `houji` | OS3.0.307.0.WNCCNXM (Android 16) |
-| 🚧 Xiaomi 14 Pro | `shennong` | OS3.0.309.0.WNBCNXM (Android 16) |
-| 🚧 Xiaomi 14 Ultra | `aurora` | OS3.0.308.0.WNACNXM (Android 16) |
-| 🚧 Xiaomi 15 | `dada` | OS3.0.307.0.WOCCNXM (Android 16) |
-| 🚧 Xiaomi 15 Pro | `haotian` | OS3.0.309.0.WOBCNXM (Android 16) |
-| 🚧 Xiaomi 15 Ultra | `xuanyuan` | OS3.0.314.0.WOACNXM (Android 16) |
-| 🚧 Xiaomi 17 | `pudding` | OS4.0.4.0.XPCCNXM (Android 17) |
-| 🚧 Xiaomi 17 Pro | `pandora` | OS4.0.4.0.XBLCNXM (Android 17) |
-| 🚧 Xiaomi 17 Pro Max | `popsicle` | OS4.0.4.0.XPBCNXM (Android 17) |
-| 🚧 Xiaomi 17 Max | `byron` | OS3.0.310.0.WAFCNXM (Android 16) |
-| 🚧 REDMI K80 | `zorn` | OS3.0.309.0.WOKCNXM (Android 16) |
-| 🚧 REDMI K80 Pro | `miro` | OS3.0.305.0.WOMCNXM (Android 16) |
-| 🚧 REDMI K90 | `annibale` | OS3.0.307.0.WPKCNXM (Android 16) |
-| 🚧 REDMI K90 Pro Max | `myron` | OS4.0.4.0.XPMCNXM (Android 17) |
-| 🚧 REDMI K90 Ultra | `warsaw` | OS3.0.309.0.WHPCNXM (Android 16) |
-| 🚧 REDMI K100 Pro | `athens` | OS4.0.4.0.XPICNXM (Android 17) |
-| 🚧 REDMI K100 Pro Max | `songyuan` | OS4.0.4.0.XGNCNXM (Android 17) |
-
 ## Installing Skyward
 
-Skyward needs an unlocked bootloader. Download the zip for your phone from
-[Releases](https://github.com/kirklin/skyward/releases), where each shows as the
-phone's model and codename, such as Xiaomi 17 Ultra (nezha). Check it against
-`SHA256SUMS`, unzip it, and flash the image inside to the recovery partition of
-the slot the phone runs from, with the phone in fastboot mode:
+Skyward needs an unlocked bootloader. This phone has no recovery partition of its
+own -- the stock recovery ramdisk lives in `vendor_boot` -- so the image is built and
+flashed by hand: [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md) has the two steps,
+the scripts under `tools/pd2314/` build it from the stock `vendor_boot`, and the
+flash goes through **fastbootd** rather than the bootloader, into `vendor_boot_a`.
+Reboot twice; the first start still runs the old ramdisk.
 
 ```sh
-unzip skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.zip
-fastboot flash recovery skyward-v0.5.1-nezha-OS4.0.4.0.XPACNXM.img
-fastboot reboot recovery
+adb reboot fastboot
+fastboot getvar is-userspace      # should say yes
+fastboot flash vendor_boot_a out/skyward-pd2314.img
+fastboot reboot
 ```
 
 Afterwards Skyward updates itself over Wi-Fi from its newest release, on the
 Skyward update page in Settings; a newer image, unzipped, also installs from its own
 Install page. With **Flash Skyward again** on, a system update or zip that writes
-over the recovery partitions gets Skyward back in them.
+over `vendor_boot` gets Skyward back in it.
 
 adb in Skyward is a root shell that needs no authorization on the phone: anyone
 with the phone and a cable can reach its storage while it is in recovery.
@@ -246,6 +214,12 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo ndk -t arm64-v8a --platform 30 b
 The packer takes the stock recovery partition out of the build's full update
 package on Xiaomi's server, reading only the part of the package the partition is
 in, and checks its SHA-256 against the device file:
+
+> This branch is only for the iQOO Z8. That phone has no recovery partition, and
+> `skyward-pack` does not cross compile from Windows, so its image does not come
+> from `skyward-pack` below but from the two scripts under `tools/pd2314/`; see
+> [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md). What follows is the upstream
+> packing description, still using a Xiaomi phone (nezha) as its example.
 
 ```sh
 target/release/skyward-pack stock --config devices/nezha.toml --out target/stock/nezha/recovery.img
