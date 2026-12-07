@@ -22,7 +22,7 @@
 - 开机 / 显示（MTK DRM，DSI）/ 触摸（`vivo_ts`）/ 滚动与惯性
 - data 解密（Trustonic TEE → keymint → gatekeeper，顺序见下节）
 - WLAN：扫描、连接、**记住密码并在下次启动自动连接**（存 `/mnt/vendor/persist/skyward-wlan`，0600）
-- MTP（`/sdcard` 直接可写）、adb、截图
+- MTP（`/sdcard` 直接可写）、adb
 - fastbootd：`fastboot devices` / `getvar` / `flash vendor_boot_a`（128 MB，约 14 MB/s）/ `reboot recovery`
 - 从 fastboot 回恢复模式时自动解密 data
 - 重启页不列 EDL（[device] edl = false；联发科没有高通那个 9008）
@@ -87,6 +87,8 @@ fastboot flash vendor_boot_a /path/to/vendor_boot_stock.img
 
 ## 已知问题
 
+- 截图还没验证：recovery 里没有 surfaceflinger，`adb exec-out screencap -p` 拿到的是空文件；Skyward 自己的截图键也还没试过。
+- 上游 Skyward 其余功能（双系统、安装页刷机、在线更新、备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery）在这台机器上都还没有逐项验证。
 - 振动只能走 LED class（`/sys/class/leds/vibrator`），这台的七个输入设备 `capabilities/ff` 全是 0。
 - 状态栏温度和网络速度是上下两行（照原厂排版），`A` 槽位徽标是深色底。
 - 刷 super 里的逻辑分区仍建议用 Skyward 自己的安装页，而不是 fastbootd。
