@@ -119,17 +119,38 @@ impl App {
 
     /// Add the dot under the finger to the pattern being drawn.
     pub(super) fn trace(&mut self, t: &Theme, x: f32, y: f32) {
-        let Some((cx, cy, span)) = self.frame.as_ref().and_then(|fr| fr.pattern) else { return };
+        let Some((cx, cy, span)) = self.frame.as_ref().and_then(|fr| fr.pattern) else {
+            super::input::diag(&format!("trace {x:.0},{y:.0} NO PATTERN"));
+            return;
+        };
         let reach = t.m.dp(widgets::PATTERN_REACH_DP);
         let dots = widgets::pattern_dots(cx, cy, span);
-        if let Some(i) = dots.iter().position(|&(dx, dy)| (dx - x).hypot(dy - y) < reach) {
+        let mut found: Option<usize> = None;
+        let mut best = reach;
+        let mut dists: Vec<i32> = Vec::with_capacity(9);
+        for (i, &(dx, dy)) in dots.iter().enumerate() {
+            let (ax, ay) = (dx - x, dy - y);
+            let d = (ax * ax + ay * ay).sqrt();
+            dists.push(d as i32);
+            if d < best {
+                best = d;
+                found = Some(i);
+            }
+        }
+        super::input::diag(&format!(
+            "trace {x:.0},{y:.0} dots=[{:?}{:?}{:?}] dists={dists:?} hit={found:?} have={:?}",
+            dots[0], dots[1], dots[3], self.state.pattern
+        ));
+        if let Some(i) = found {
             self.join(t, i);
         }
     }
 
     /// Join dot `i` to the pattern being drawn, after the dot it passes
     /// straight over on its way from the last one, as the system's pattern
-    /// lock joins that one too. A dot joined once is not joined again.
+    /// lock joins that one too. A dot already joined is not joined again.
+    /// 这一点是实测定的，不是猜的：同一个点重访两次时，系统只记一次
+    /// （9 个字节的凭据能开，10 个的打不开），所以这里遇到画过的点直接返回。
     pub(super) fn join(&mut self, t: &Theme, i: usize) {
         let drawn = &mut self.state.pattern;
         if drawn.contains(&i) {
