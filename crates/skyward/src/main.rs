@@ -738,9 +738,20 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
 #[cfg(target_os = "android")]
 fn adopt_installed_version(props: &std::collections::HashMap<String, String>) -> Result<()> {
     for name in BUILD_VERSION {
-        let value = props.get(name).with_context(|| format!("the installed system says no {name}"))?;
+        let Some(value) = props.get(name) else {
+            // 装好的系统自己都没写这一项：跳过它，别让整条链路跟着断。
+            skyward_sys::kmsg(&format!("the installed system says no {name}"))?;
+            continue;
+        };
         if skyward_sys::prop(name).as_ref() != Some(value) {
-            skyward_sys::set_prop(name, value)?;
+            // 这三项是 ro 属性，init 设过一次就冻结。系统装的是 14，ramdisk 的
+            // prop.default 若写着别的值（或没写），这里就改不动；而改不动不该让
+            // 后面所有服务都起不来——它只是给程序看的版本号，不是解密的前提。
+            // 所以失败记一笔就过，别用 ? 把 bring_up 整个掀掉。
+            if let Err(e) = skyward_sys::set_prop(name, value) {
+                skyward_sys::kmsg(&format!("{name} stays as it is: {e:#}"))?;
+                continue;
+            }
         }
         skyward_sys::kmsg(&format!("{name} is the installed system's {value}"))?;
     }

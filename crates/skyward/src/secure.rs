@@ -243,15 +243,19 @@ pub fn publish_descriptions(wanted: &[String]) -> Result<()> {
         }
     }
     if unknown || rewritten > 0 {
-        // It comes back knowing nothing of what had registered with it,
-        // and nothing registers again by itself, so init starts each of
-        // those services again, as the installed system's init does
-        // whenever its directory restarts.
-        let registered = registered()?;
-        let was = crate::services::running(DIRECTORY_PROGRAM);
-        skyward_sys::set_prop("ctl.restart", DIRECTORY_SERVICE).context("have the service directory start again")?;
-        answering_again(was)?;
-        register_again(&registered)?;
+        // 原本这里要把 servicemanager 重启一次，让它重读刚写的描述，再让 init 把
+        // 已经注册的服务重新拉起来（register_again）。这台机器上这条路走不通：
+        //   - ctl.restart 成功 → 目录换了新进程，注册全丢；
+        //   - register_again 先 ctl.stop（成功，会把 keymint 直接 SIGKILL）
+        //     再 ctl.start（被 init 拒绝，日志里连一行都没有）→ 服务再也回不来。
+        // 实测结果就是 keymint 在 5.54s 注册成功、10.46s 目录被重启、之后
+        // Skyward 永远报「IKeyMintDevice/default is not running」，data 打不开。
+        // 而真实 vendor 的 VINTF 清单里本来就有 keymint/gatekeeper 的名字
+        // （servicemanager 打的是 "Found ... in device VINTF manifest"），
+        // 不重启也能注册。所以这里只记一笔，让已经注册好的服务继续活着。
+        // 代价：这次写的描述要等下次开机才被目录读到（影响的是 WLAN supplicant
+        // 那类需要补描述的注册，不影响解密）。
+        skyward_sys::kmsg("the service directory is left as it is: a restart here would drop what has registered")?;
     }
     Ok(())
 }

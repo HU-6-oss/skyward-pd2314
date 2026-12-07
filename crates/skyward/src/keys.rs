@@ -55,7 +55,13 @@ fn read(slot: skyward_vab::Slot, libraries: Option<&Path>) -> Result<Phone> {
     let mut partitions = Vec::new();
     for name in PARTITIONS {
         let named = format!("{name}{}", slot.suffix());
-        let partition = mounted.iter().find(|m| m.partition == named).with_context(|| format!("{named} is not mounted"))?;
+        // 这台机器（PD2314）根本没有 odm 分区：super 里只有 odm_dlkm_a。
+        // 缺一个分区不等于读不懂这台手机，跳过它就是了；以前这里用 ?
+        // 直接返回，bring_up 于是半路放弃，keymint 的调用方式也就拿不到。
+        let Some(partition) = mounted.iter().find(|m| m.partition == named) else {
+            skyward_sys::kmsg(&format!("{named} is not on this phone, so nothing is read from it"))?;
+            continue;
+        };
         partitions.push(Partition::mounted(name, &partition.mount_point));
     }
     Phone::read(partitions, properties, libraries)
