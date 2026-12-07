@@ -56,15 +56,26 @@
 ## 刷入
 
 ```bash
-# 1. 构建（需要 NDK r29）
-STOCK_VENDOR_BOOT=/path/to/vendor_boot.img ./build-pd2314.sh
+# 1. 编译手机端程序（需要 NDK r29 与 cargo-ndk）
+cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
 
-# 2. 进 fastbootd（不是 bootloader）
+# 2. 打包。--stock 用手机原厂 vendor_boot；其余路径都有默认值
+#    （target/ 下的产物、resources/fonts、devices/pd2314.toml、pack crate 的 rc）
+python tools/pd2314/pack_pd2314.py --stock /path/to/vendor_boot_stock.img --usb --out out/stage.img
+# 去掉 vivo 的 vr.ko 探针（它由 initramfs 提前加载，rmmod 不掉）
+python tools/pd2314/strip_probe.py out/stage.img out/skyward-pd2314.img
+
+# 3. 进 fastbootd（不是 bootloader）
 adb reboot fastboot
 fastboot getvar is-userspace      # 应为 yes
 fastboot flash vendor_boot_a out/skyward-pd2314.img
 fastboot reboot
 ```
+
+`--compress` 默认已是 `zstd`（lz4 打出来的 ramdisk 超过 bootloader 能接的量）；
+`--usb` 补的是原厂 init.rc 里缺的 fastboot gadget 规则，不加则 fastbootd 绑不上端口。
+
+刷完**要重启两次**新镜像才生效：第一次仍然跑旧的那份 ramdisk（实测，两次都是一样的现象）。
 
 ## 回滚
 

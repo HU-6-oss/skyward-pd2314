@@ -1,0 +1,9 @@
+
+# --- skyward debug -------------------------------------------------------
+# init.rc 的 on boot 只启动 default、hal 两个 class，所以调试服务放进 default。
+service skyward-diag /system/bin/sh /skyward/diag.sh
+    class default
+    user root
+    group root
+    oneshot
+    seclabel u:r:recovery:s0

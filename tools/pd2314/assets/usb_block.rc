@@ -1,0 +1,18 @@
+
+# --- skyward usb ---------------------------------------------------------
+# 原厂 init.rc 里 fastboot 的 configfs 绑定规则是齐的（on property:sys.usb.config=
+# fastboot && sys.usb.ffs.ready=1），所以这里不再自己绑 UDC —— 早先那条重复的规则
+# 会在 fastbootd 打开 ep0 之前抢着 symlink/写 UDC，反而把它弄坏。
+#
+# 原厂 mtp.rc 的规则要求 sys.usb.config_disable=0 才启动 adbd；这个属性原本由 vivo
+# 的 vendor usb rc 设置，recovery 里没人设，adbd 就一直没起来。
+on boot
+    setprop sys.usb.config_disable 0
+    setprop sys.usb.ffs.aio_compat 1
+
+# vivo 的 init 只在 recovery.service=1 时才拉 keymint/gatekeeper，而 recovery 里
+# 没人设这个属性，所以解密 data 时服务目录里查不到 pkeymint。这里在 Skyward 挂上
+# 真实 /vendor 之前（那时 /vendor 还是 ramdisk 里那份，二进制在）把它们直接拉起来。
+on boot
+    start keymaster-5-0
+    start gatekeeper-1-0
