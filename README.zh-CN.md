@@ -19,75 +19,23 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 ## 功能
 
-### 双系统
-
-![一台手机可以安装两个系统](slides/zh-CN/out/01-dual-boot.png)
-
-![切换系统只改写两个分区](slides/zh-CN/out/02-dual-boot-partitions.png)
-
-第二系统的安装包格式和启动过程见下文的[双系统的工作方式](#双系统的工作方式)。
-
-### 解密
+这条分支只做 iQOO Z8。下面这些是**在这台机器上实测验证过**的：
 
 ![用锁屏图案或密码解密 data 分区](slides/zh-CN/out/03-decrypt.png)
 
-### 安装
+| 功能 | 在这台机器上 |
+| --- | --- |
+| 开机、显示、触摸 | MTK DRM 与 `vivo_ts`；滚动和惯性按这台的手感调过 |
+| 解密 data | 锁屏图案或密码交给 Trustonic 的 TEE 校验；记住密码之后开机会自动解 |
+| WLAN | 扫描、连接，密码存在 `/mnt/vendor/persist/skyward-wlan`，下次开机自动连 |
+| 连接电脑 | MTP 直通 `/sdcard`，adb 是免授权的 root shell |
+| fastbootd | `getvar`、刷 `vendor_boot_a`、`reboot recovery`（bootloader 自己的 fastboot 在这台机器上什么都写不了） |
+| 重启页 | 不列 EDL——联发科没有高通那个 9008 |
 
-![从三个来源安装四种安装包](slides/zh-CN/out/04-install.png)
-
-刷机包的安装脚本可以使用 `7za` 和 `zstd`，支持刷入 super 镜像使用 zstd 压缩的第三方 ROM；`unzip -p` 边解压边输出镜像。安装脚本还可以使用 `avbctl` 关闭验证启动的校验，使用 `resetprop` 读取和设置属性。
-
-分区镜像按内容识别：boot、init_boot、vendor_boot、recovery、dtbo、vbmeta 和整个 super 的镜像各自刷入对应的分区；包含 erofs、ext4 或 f2fs 文件系统的镜像可以刷入当前槽位在 super 中的任何一个逻辑分区，刷入前这个逻辑分区会调整为镜像的大小，和 fastbootd 的做法相同。内容无法识别的镜像按文件名刷入同名的分区，例如 `modem.img` 刷入 modem，这个分区必须在两个槽位各有一份，或者是 super 中的逻辑分区。sparse 格式的镜像在刷入时展开。系统更新尚未合并的时候，暂不刷入 super 和其中的逻辑分区。
-
-### 在线更新
-
-![系统和 Skyward 都能在线更新](slides/zh-CN/out/05-updates.png)
-
-### 备份和恢复
-
-![系统、应用、照片和 IMEI 都可以备份](slides/zh-CN/out/06-backup.png)
-
-### 文件管理
-
-![在 Skyward 中管理手机里的文件](slides/zh-CN/out/07-files.png)
-
-### 终端
-
-![手机上就能运行 root shell](slides/zh-CN/out/08-terminal.png)
-
-### 连接电脑
-
-![用数据线连接电脑，传文件和刷写分区](slides/zh-CN/out/09-computer.png)
-
-### 清除数据
-
-![每一项都写明会清除哪些内容](slides/zh-CN/out/10-wipe.png)
-
-### 替换原厂 recovery
-
-![系统发来的请求，Skyward 照常处理](slides/zh-CN/out/11-requests.png)
-
-### 搜索
-
-![输入拼音首字母，就能找到功能](slides/zh-CN/out/12-search.png)
-
-### 高级
-
-![系统出了问题，可以先在这里修复](slides/zh-CN/out/13-tools.png)
-
-### 关于本机
-
-![电池剩余容量和充电循环都能查看](slides/zh-CN/out/14-specs.png)
-
-### 其他功能
-
-- 重启到系统、recovery、fastboot、bootloader 和 EDL，切换启动槽位
-- 浅色和深色模式
-- 15 种语言：简体中文、繁體中文、English、Türkçe、Русский、Українська、Español、Português (Brasil)、Bahasa Indonesia、Tiếng Việt、Deutsch、Français、Italiano、Polski 和日本語。系统语言在这些语言之中时，Skyward 启动后使用系统语言，其他情况使用英文
-
-### 没有系统时
-
-![super 中没有系统，也能装回一个系统](slides/zh-CN/out/15-no-system.png)
+上游 Skyward 其余的功能——双系统、安装页刷机（super 与其中的逻辑分区）、在线更新、
+备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery——**在这台机器上还没有逐项验证**。
+它们和上面这些共用同一套界面与文件系统代码，能不能跑通要一件件试；试过的结果会补进这张表
+和 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
 
 ## 支持的机型
 
@@ -113,6 +61,8 @@ fastboot reboot
 Skyward 中的 adb 是 root shell，手机上无需授权：手机处于 recovery 的时候，任何人拿到手机和数据线都能访问其中的存储。
 
 ## 双系统的工作方式
+
+> 这一段说明的是上游 Skyward 的实现，**这台机器上还没有验证过**——它用的是上面功能表里「未逐项验证」的部分。
 
 Skyward 可以在手机自身分区中的系统旁边安装第二系统，主系统是 HyperOS 或者第三方 ROM 都可以，并在首页的“双系统”中切换。第二系统的根文件系统是 data 分区中的一个文件，文件系统不能移动或删除它，Skyward 直接通过分区读写其中的内容；两个系统的启动镜像保存在另一个这样的文件中。切换系统只改写下次启动槽位的 boot 和 init_boot 分区，每一步都先记录在 /metadata 中，切换过程中断电的话，Skyward 下次启动时会完成这次切换。vendor_boot、dtbo、recovery、vbmeta、固件和 super 都保持不变，第二系统使用主系统的 vendor_boot 和 dtbo 启动。
 

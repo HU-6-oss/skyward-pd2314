@@ -19,90 +19,25 @@ Skyward is a recovery written in Rust, from scratch.
 
 ## Features
 
-### Dual boot
+This branch is only for the iQOO Z8. What follows was **tried on the phone**:
 
-![One phone holds two systems](slides/en/out/01-dual-boot.png)
+![The data partition opens with the screen lock](slides/en/out/03-decrypt.png)
 
-![A switch rewrites only two partitions](slides/en/out/02-dual-boot-partitions.png)
+| Feature | On this phone |
+| --- | --- |
+| Booting, display, touch | MTK DRM and `vivo_ts`; scrolling and its inertia tuned to this panel |
+| Opening data | The screen lock is checked by the Trustonic TEE; with the password kept, a start opens it by itself |
+| Wi-Fi | Scan and join, the password kept in `/mnt/vendor/persist/skyward-wlan` for the next start |
+| The computer | MTP over `/sdcard`, and adb as a root shell that asks nothing |
+| fastbootd | `getvar`, flashing `vendor_boot_a`, `reboot recovery` (the bootloader's own fastboot writes nothing on this phone) |
+| The restart page | No EDL entry -- a MediaTek phone has no 9008 |
 
-How a second system is packaged and started is in
-[How dual boot works](#how-dual-boot-works).
-
-### Decryption
-
-![Decrypt data with the screen lock](slides/en/out/03-decrypt.png)
-
-### Installing
-
-![Four kinds of packages from three places](slides/en/out/04-install.png)
-
-Install scripts get `7za` and `zstd`, which ROMs with a super image compressed by
-zstd use to flash it, and an `unzip` whose `-p` streams the image as it reads it.
-They also get `avbctl` and `resetprop`, to turn off verified boot's checks and to
-read and set properties.
-
-A partition image is told by what it holds. Images of boot, init_boot,
-vendor_boot, recovery, dtbo, vbmeta and of a whole super each go to their own
-partition. One that holds an erofs, ext4 or f2fs filesystem goes to any logical
-partition the running slot has in super, which is first made as large as the
-image, as fastbootd makes it. An image that tells nothing of itself goes to the
-partition its file is named after, as `modem.img` goes to modem, where the phone
-has that partition in both slots or as a logical one in super. An image in the
-sparse format is expanded as it is written. While a system update waits to be
-merged, super and the logical partitions in it are not flashed.
-
-### Online updates
-
-![Update the system and Skyward online](slides/en/out/05-updates.png)
-
-### Backup and restore
-
-![Back up the system, apps, photos and IMEI](slides/en/out/06-backup.png)
-
-### File manager
-
-![Manage the phone's files in Skyward](slides/en/out/07-files.png)
-
-### Terminal
-
-![Run a root shell right on the phone](slides/en/out/08-terminal.png)
-
-### Connecting a computer
-
-![Move files and flash partitions over USB](slides/en/out/09-computer.png)
-
-### Wiping data
-
-![Every choice says what it wipes](slides/en/out/10-wipe.png)
-
-### Replacing the stock recovery
-
-![Skyward does what the system asks](slides/en/out/11-requests.png)
-
-### Search
-
-![Type a few letters to find a feature](slides/en/out/12-search.png)
-
-### Advanced
-
-![When something breaks, fix it here first](slides/en/out/13-tools.png)
-
-### About phone
-
-![Check battery health and charge cycles](slides/en/out/14-specs.png)
-
-### Other features
-
-- Reboot to system, recovery, fastboot, bootloader or EDL, and switch slots
-- Light and dark themes
-- 15 languages: 简体中文, 繁體中文, English, Türkçe, Русский, Українська, Español,
-  Português (Brasil), Bahasa Indonesia, Tiếng Việt, Deutsch, Français, Italiano,
-  Polski and 日本語. Skyward starts in the system's language where it speaks it,
-  and in English otherwise
-
-### Without a system
-
-![Skyward starts even without a system](slides/en/out/15-no-system.png)
+The rest of what Skyward does -- a second system, installing from the Install page
+(super and its logical partitions), updates over Wi-Fi, backup and restore, the
+built-in file manager, the terminal, wiping, replacing the stock recovery -- has
+**not been tried one by one on this phone**.  It shares the same UI and filesystem
+code as the list above, so whether it runs here is a matter of trying it; what is
+tried goes into that table and into [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md).
 
 ## Supported devices
 
@@ -141,6 +76,9 @@ adb in Skyward is a root shell that needs no authorization on the phone: anyone
 with the phone and a cable can reach its storage while it is in recovery.
 
 ## How dual boot works
+
+> This describes upstream Skyward's implementation. **It has not been verified on
+> this phone** -- it uses the parts the feature table above lists as untried.
 
 Skyward installs a second system beside the one in the phone's own partitions,
 whether that is HyperOS or a custom ROM, and switches between them from **Dual boot**
