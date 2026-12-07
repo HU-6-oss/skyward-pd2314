@@ -7,7 +7,7 @@
 | 机型 | iQOO Z8（vivo PD2314 / V2314A），2023 年，天玑 8200（MT6895） |
 | 屏幕 | 1080 × 2388，480 dpi，圆角 88px |
 | 分区 | A/B，**没有 recovery 分区**：原厂 recovery 的 ramdisk 在 `vendor_boot` 里 |
-| 系统 | OriginOS 4 / Android 14（`PD2314C_A_14.1.16.0.W10`） |
+| 系统 | OriginOS 4 / Android 14（`PD2314_A_14.1.16.0.W10.V000L1`） |
 
 ## 和一般机型不同的地方
 
@@ -20,12 +20,38 @@
 ## 已验证可用
 
 - 开机 / 显示（MTK DRM，DSI）/ 触摸（`vivo_ts`）/ 滚动与惯性
-- data 解密（Trustonic TEE → keymint → gatekeeper，按原厂 `init.recovery.platform.rc` 的顺序）
+- data 解密（Trustonic TEE → keymint → gatekeeper，顺序见下节）
 - WLAN：扫描、连接、**记住密码并在下次启动自动连接**（存 `/mnt/vendor/persist/skyward-wlan`，0600）
 - MTP（`/sdcard` 直接可写）、adb、截图
 - fastbootd：`fastboot devices` / `getvar` / `flash vendor_boot_a`（128 MB，约 14 MB/s）/ `reboot recovery`
 - 从 fastboot 回恢复模式时自动解密 data
 - 重启页不列 EDL（[device] edl = false；联发科没有高通那个 9008）
+
+## 解密 data 实际需要补的三件事
+
+原厂 `init.recovery.platform.rc` 里那串顺序（mobicore → keymaster → gatekeeper）只是骨架，
+照抄还解不开。实测卡住的是三处，缺一处就是「图案错误」或「未能打开 data 分区」：
+
+1. **gatekeeper 必须走 Trustonic 的 TA。** 后端由 `ro.hardware.gatekeeper` 选，而这个
+   属性在 recovery 里始终是空的：ramdisk 根目录 `prop.default` 里的值会被 boot ramdisk
+   的同名文件覆盖，改了没用，ro 属性起来之后又 setprop 不动。ramdisk 里本来就带着一套
+   自洽的 TEE 实现（`vendor/bin/android.hardware.gatekeeper@1.0-service` +
+   `libMcGatekeeper.so` + `libMcClient.so`），`init.recovery.platform.rc` 也已把它软链成
+   `gatekeeper.trustonic.so`。所以打包时直接把 `libSoftGatekeeper.so` 的内容换成 Mc 那份，
+   让 `gatekeeper.default.so` 这条默认软链指到真 TEE。AOSP 的软实现拿 TEE 写的
+   password_handle 永远验不过，换什么编码都一样。
+2. **servicemanager 要早于 keymint。** 原厂 11.67s 才起它，而 `keymaster-5-0` 5.9s 就开始
+   注册：目录还不存在，`addService` 静默失败且不重试，于是整个 recovery 里没有
+   `IKeyMintDevice/default`，data 永远打不开。在 init.rc 里用 `on init` 提前拉起即可
+   （5.46s 起，keymint 5.54s 注册成功）。
+3. **不要重启 servicemanager。** Skyward 为了让它重读刚写进 `/vendor/etc/vintf` 的描述，
+   会 `ctl.restart` 它——注册全丢；补救用的 `register_again` 是「先 stop 再 start」，
+   而这台机器的 init **接受 stop、拒绝 start**（日志里一行都不留），那个 stop 会把
+   keymint 直接 SIGKILL，之后再也起不来。本分支跳过这一段，代价只是描述要下次开机
+   才被读到。
+
+图案凭据是 `'1' + 点序号` 的 ASCII 字节，并且**重访同一个点不追加**：
+`1-2-3-5-7-8-9-6-5-4` 发 9 个字节能开，发 10 个（含重复的 5）打不开。
 
 ## 刷入
 

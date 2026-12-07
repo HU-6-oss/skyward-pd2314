@@ -108,9 +108,16 @@ merged, super and the logical partitions in it are not flashed.
 
 | Device | Codename | Tested system version |
 | --- | --- | --- |
+| iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1 (Android 14) |
 | Xiaomi 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM (Android 17) |
 | Xiaomi 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM (Android 16) |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM (Android 17) |
+
+The iQOO Z8 is where this branch comes from: its data partition opens in
+recovery, and the screen lock is checked by the Trustonic TEE rather than
+AOSP's software gatekeeper. What that takes on a MediaTek phone that keeps
+its recovery ramdisk in `vendor_boot` and has no recovery partition of its
+own is in [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md).
 
 ### 🚧 Under construction
 

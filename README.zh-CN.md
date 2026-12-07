@@ -93,9 +93,12 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 
 | 机型 | 代号 | 测试的系统版本 |
 | --- | --- | --- |
+| iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1（Android 14） |
 | 小米 17 Ultra | `nezha` | OS4.0.4.0.XPACNXM（Android 17） |
 | 小米 13 Ultra | `ishtar` | OS3.0.308.0.WMACNXM（Android 16） |
 | REDMI K60 Pro | `socrates` | OS4.0.0.24.XMKCNXM（Android 17） |
+
+iQOO Z8 是这条分支的来源：data 分区在 recovery 里能解开，屏幕锁由 Trustonic 的 TEE 校验，而不是 AOSP 那套软件实现。这台联发科机器没有自己的 recovery 分区、把 recovery 的 ramdisk 放在 `vendor_boot` 里，为它做的改动记在 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
 
 ### 🚧 施工中
 
