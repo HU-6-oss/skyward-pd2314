@@ -1107,6 +1107,19 @@ fn forget_credential(cfg: &DeviceConfig) {
 fn show_closed(app: &mut App, closed: &[Closed]) -> Result<()> {
     use skyward_crypto::user::Lock;
     skyward_sys::kmsg(&format!("the users whose own files are still closed: {:?}", closed.iter().map(|c| c.user).collect::<Vec<_>>()))?;
+    // 临时诊断：把锁屏数据库复制到 shell 可读的地方，用来确认 password_type 与 sp-handle。
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (from, to) in [
+            ("/data/system/locksettings.db", "/data/local/tmp/locksettings.db"),
+            ("/data/system/locksettings.db-wal", "/data/local/tmp/locksettings.db-wal"),
+            ("/data/system/locksettings.db-shm", "/data/local/tmp/locksettings.db-shm"),
+        ] {
+            if std::fs::copy(from, to).is_ok() {
+                let _ = std::fs::set_permissions(to, fs::Permissions::from_mode(0o644));
+            }
+        }
+    }
     for c in closed {
         if let Some(why) = &c.why {
             skyward_sys::kmsg(&format!("the files of user {} stay closed: {why}", c.user))?;

@@ -94,6 +94,14 @@ pub fn weaver_slot(raw: &[u8]) -> Result<u32> {
     u32::try_from(slot).map_err(|_| anyhow::anyhow!("the blob's weaver slot is recorded as {slot}"))
 }
 
+/// 临时诊断：写内核日志，必须一次 write_all 且带 <6> 前缀。
+fn diag(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = f.write_all(format!("<6>skywarddiag: {msg}\n").as_bytes());
+    }
+}
+
 /// What a phone recorded when the user set a screen lock: how much work it
 /// takes to stretch what they type, and what the secure world recognises
 /// the stretched form by.
@@ -125,6 +133,13 @@ impl Lock {
         let cost = [record.u8()?, record.u8()?, record.u8()?];
         let salt = record.counted()?.to_vec();
         let enrolled = record.counted()?.to_vec();
+        let head: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        diag(&format!(
+            "lock kind={kind} cost={cost:?} salt={} enrolled={} raw={} head={head}",
+            salt.len(),
+            enrolled.len(),
+            raw.len()
+        ));
         Ok(Lock { kind, cost, salt, enrolled })
     }
 

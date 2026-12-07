@@ -4,6 +4,14 @@ use skyward_binder::driver::{Binder, Handle};
 use skyward_binder::parcel::Parcel;
 use skyward_binder::{service, status};
 
+/// 临时诊断：写内核日志（单次 write_all，见 skyward-ui 的同名函数）。
+fn diag(msg: &str) {
+    let line = format!("<6>skywarddiag: {msg}\n");
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
 /// The phone's own key service, the only thing that can use a key the
 /// hardware wrapped.
 pub const SERVICE: &str = "android.hardware.security.keymint.IKeyMintDevice/default";
@@ -128,6 +136,12 @@ pub struct KeyMint<'a> {
 impl<'a> KeyMint<'a> {
     /// Reach the running key service, or say that none is.
     pub fn open(binder: &'a Binder) -> Result<KeyMint<'a>> {
+        // 临时诊断：把目录里现有的名字打出来。看得见别的服务、只是没有 keymint，
+        // 和整个目录都看不见，是两种完全不同的故障。
+        match skyward_binder::service::names(binder) {
+            Ok(names) => diag(&format!("the directory holds {} names: {names:?}", names.len())),
+            Err(e) => diag(&format!("the directory cannot be listed: {e:#}")),
+        }
         let device = service::find(binder, SERVICE)?
             .with_context(|| format!("{SERVICE} is not running; the phone's key service has to be started first"))?;
         Ok(KeyMint { device })

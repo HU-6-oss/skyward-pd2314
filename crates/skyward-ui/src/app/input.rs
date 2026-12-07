@@ -3,8 +3,34 @@
 
 use super::*;
 
+/// 临时诊断：直接写内核日志，查清触摸为何落不到页面上。
+/// /dev/kmsg 必须一次 write_all 写完：分成多次 write（例如 writeln!）会被
+/// 拆成多条记录，内容落到下一条、把 skywarddiag: 前缀留给一个空行。
+pub(super) fn diag(msg: &str) {
+    let line = format!("<6>skywarddiag: {msg}\n");
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
 impl App {
     pub fn touch(&mut self, ev: Touch, f: &Fonts, now: u64) -> Vec<Effect> {
+        {
+            let kind = match ev {
+                Touch::Down(..) => "down",
+                Touch::Move(..) => "move",
+                Touch::Up => "up",
+                _ => "other",
+            };
+            diag(&format!(
+                "{kind} display={} charge={} frame={} scroll={:.0} screen={:?}",
+                self.display_on,
+                self.charge_shown(),
+                self.frame.is_some(),
+                self.top().1,
+                self.screen(),
+            ));
+        }
         // A finger on the dark panel lights nothing, as on the phone's own
         // system, where the power key lights it.
         if !self.display_on {
@@ -134,6 +160,34 @@ impl App {
                         Drag::Press { x, y, action, edge: at_edge, at: now }
                     }
                 };
+                {
+                    let what = match &self.drag {
+                        Drag::Pattern => "Pattern",
+                        Drag::Press { .. } => "Press",
+                        Drag::Scroll { .. } => "Scroll",
+                        _ => "other",
+                    };
+                    diag(&format!(
+                        "down {x:.0},{y:.0} drag={what} frame={} pat={:?} hits={}",
+                        self.frame.is_some(),
+                        self.frame.as_ref().and_then(|fr| fr.pattern),
+                        self.frame.as_ref().map(|fr| fr.hits.len()).unwrap_or(0),
+                    ));
+                    {
+                        use std::sync::atomic::{AtomicBool, Ordering};
+                        static ONCE: AtomicBool = AtomicBool::new(false);
+                        if !ONCE.swap(true, Ordering::Relaxed)
+                            && let Some(fr) = self.frame.as_ref()
+                        {
+                            for h in &fr.hits {
+                                diag(&format!(
+                                    "h {:?} x={:.0} y={:.0} w={:.0} h={:.0}",
+                                    h.action, h.rect.x, h.rect.y, h.rect.w, h.rect.h
+                                ));
+                            }
+                        }
+                    }
+                }
             }
             Touch::Move(x, y) => match std::mem::replace(&mut self.drag, Drag::Idle) {
                 Drag::Press { x: x0, y: y0, action, edge: at_edge, at } => {

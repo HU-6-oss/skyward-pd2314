@@ -27,6 +27,18 @@ pub fn current_protector(database: &Path, user: u32) -> Result<Option<String>> {
     Ok((id != NO_PROTECTOR).then(|| crate::user::protector_name(id)))
 }
 
+/// What kind of screen lock `user` set, as the lock settings record it: 65536
+/// is a pattern and 196608 a PIN, and a phone whose user set none records
+/// nothing at all. `None` therefore means the phone has no screen lock, and
+/// what it wrote beside the blob is a credential it made up itself.
+pub fn password_type(database: &Path, user: u32) -> Result<Option<i32>> {
+    let Some(recorded) = value(database, "lockscreen.password_type", user)? else { return Ok(None) };
+    let kind: i32 = recorded
+        .parse()
+        .with_context(|| format!("{} records user {user}'s screen lock as {recorded:?}", database.display()))?;
+    Ok((kind != 0).then_some(kind))
+}
+
 /// What the lock settings keep for `user` under `name`, where they keep
 /// anything. The database is opened as it lies, without being written to
 /// or waiting on anyone, since the phone it belongs to is not running; it

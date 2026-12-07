@@ -47,6 +47,14 @@ const ANSWER_BYTES: usize = 24;
 /// Where the note's frame says how long the note is.
 const NOTE_LENGTH: std::ops::Range<usize> = 16..20;
 
+/// 临时诊断：写内核日志（单次 write_all，见 skyward-ui 的同名函数）。
+fn diag(msg: &str) {
+    let line = format!("<6>skywarddiag: {msg}\n");
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = std::io::Write::write_all(&mut f, line.as_bytes());
+    }
+}
+
 /// The call that has the newer kind check `password` against what it
 /// recognises in `slot`. Nothing asked for the note, so it answers no
 /// challenge.
@@ -117,6 +125,12 @@ fn hardware_note(read: &mut Answer) -> Result<Token> {
     let said = i32::from_le_bytes(answer[0..4].try_into().expect("four bytes"));
     let wait = i32::from_le_bytes(answer[4..8].try_into().expect("four bytes"));
     let length = u32::from_le_bytes(answer[NOTE_LENGTH].try_into().expect("four bytes"));
+    // 临时诊断：安全世界到底说了什么。0/1 是认可，-2 是冷却，其余都会被
+    // 统一翻成「不认识这个凭据」——只有这里能看到真实错误码。
+    diag(&format!(
+        "gatekeeper said={said} wait={wait} note_len={length} answer={} bytes",
+        answer.len()
+    ));
     match said {
         RIGHT | RIGHT_BUT_RENEW => {}
         HOLDING_OFF => bail!("the phone is holding off further tries for another {} seconds", (wait + 999) / 1000),
