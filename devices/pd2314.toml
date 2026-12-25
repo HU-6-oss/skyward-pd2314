@@ -22,6 +22,12 @@ density = 480
 diagonal = 6.64
 # dumpsys display 里 RoundedCorners 给的是 88。
 corner_radius = 88
+# 背光下限（原始值，0..max_brightness=2047）。面板驱动（HX NT36672C）把低于
+# bl_4k_threshold=518 的写入一律当作 518 下发，实际低于 518 的部分不会改变
+# 任何亮度（内核日志：brightness(N) < bl_4k_threshold(518) remain backlight，
+# __panel_set_backlight 里 user(N) actual(518)）。滑块从 518 铺到 2047，
+# 否则滑块下面四分之三的行程都是死区。
+backlight_floor = 518
 
 [modules]
 # 这台机器的模块全在原厂 recovery ramdisk 的 lib/modules 里（含 vivo_ts.ko 触摸、

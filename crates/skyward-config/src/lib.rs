@@ -353,6 +353,13 @@ pub struct Display {
     /// sliding over another rounds its leading corners to it.
     #[serde(default)]
     pub corner_radius: u32,
+    /// The lowest raw backlight level the panel actually lights at, for a
+    /// panel whose driver clamps anything dimmer to its own floor (vivo's
+    /// MediaTek panels keep the panel at their `bl_4k_threshold` and pass
+    /// dimmer writes through unchanged, so values under it change nothing).
+    /// 0 keeps the whole `1..=max_brightness` range on the slider.
+    #[serde(default)]
+    pub backlight_floor: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]

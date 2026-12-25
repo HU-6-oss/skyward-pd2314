@@ -92,12 +92,16 @@ struct Backlight {
     path: PathBuf,
     /// The raw level at the top of the slider: the panel's normal maximum.
     top: u32,
+    /// The raw level at the bottom of the slider: the dimmest level the
+    /// panel's driver lights at, which its device configuration gives where
+    /// the driver clamps anything under a floor.
+    floor: u32,
     /// The raw level last written; at first the one the bootloader left.
     level: u32,
 }
 
 impl Backlight {
-    fn open() -> Result<Self> {
+    fn open(floor: u32) -> Result<Self> {
         let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
             .map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.path()).collect())
             .unwrap_or_default();
@@ -120,14 +124,21 @@ impl Backlight {
         };
         let max = read("max_brightness")?;
         let top = if normal { normal_max(max)? } else { max };
+        // The slider's floor is the panel's own, kept within what lit levels
+        // the panel has so a lit panel never asks for plain black.
+        let floor = floor.clamp(1, top.max(1));
         let level = read("brightness")?;
-        Ok(Backlight { path: dir.join("brightness"), top, level })
+        Ok(Backlight { path: dir.join("brightness"), top, floor, level })
     }
 
-    /// Light the panel at `level` of its normal maximum, or turn it off
-    /// with `None`. The file is written only when the raw level changes.
+    /// Light the panel at `level` of its normal maximum, from the dimmest
+    /// level the panel lights at to its top, or turn it off with `None`.
+    /// The file is written only when the raw level changes.
     fn show(&mut self, level: Option<f32>) -> Result<()> {
-        let raw = level.map_or(0, |v| ((v.clamp(0.0, 1.0) * self.top as f32).round() as u32).max(1));
+        let raw = level.map_or(0, |v| {
+            let span = self.top.saturating_sub(self.floor) as f32;
+            (self.floor as f32 + v.clamp(0.0, 1.0) * span).round() as u32
+        });
         if raw != self.level {
             fs::write(&self.path, raw.to_string()).with_context(|| format!("write {}", self.path.display()))?;
             eprintln!("backlight {raw}");
@@ -1667,7 +1678,7 @@ impl<'a> Pages<'a> {
                 None
             }
         };
-        let backlight = match Backlight::open() {
+        let backlight = match Backlight::open(cfg.display.backlight_floor) {
             Ok(backlight) => Some(backlight),
             Err(e) => {
                 skyward_sys::kmsg(&format!("the backlight did not open, and the panel stays as bright as it is: {e:#}"))?;
