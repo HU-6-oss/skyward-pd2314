@@ -27,6 +27,8 @@ mod partwork;
 mod pty;
 #[cfg(target_os = "android")]
 mod readings;
+#[cfg(any(target_os = "android", test))]
+mod recovery_math;
 #[cfg(target_os = "android")]
 mod relabel;
 #[cfg(any(target_os = "android", test))]

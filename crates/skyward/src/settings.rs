@@ -13,6 +13,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::time::Duration;
 
 const METADATA: &str = "/metadata";
 const FOLDER: &str = "/metadata/skyward";
@@ -127,8 +128,44 @@ fn with_metadata<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
     if mount::is_mount_point(at)? {
         return work();
     }
-    mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), at)?;
+    mount_metadata(at)?;
     let done = work();
-    mount::umount(at)?;
+    // What was read is read, even where the mount cannot be taken away yet:
+    // something else, init labelling the folder among others, may still hold
+    // it. /metadata stays mounted read-only, which is how the recovery
+    // keeps it anyway, so the work stands and only the unmount is let go.
+    if let Err(e) = mount::umount(at) {
+        let _ = skyward_sys::kmsg(&format!("metadata stayed mounted after the work: {e:#}"));
+    }
     done
+}
+
+/// The storage can still be coming up when the recovery service starts: the
+/// node `/dev/block/by-name/metadata` points at may not be there yet, so a
+/// mount asked for at that moment fails and the settings would be taken as
+/// unreadable for the rest of that start, over a phone that only needed a
+/// moment longer. Give the partition's device that moment before giving up.
+fn mount_metadata(at: &Path) -> Result<()> {
+    const TRIES: u32 = 30;
+    const GAP: Duration = Duration::from_millis(100);
+    let device = Path::new(skyward_block::BY_NAME).join("metadata");
+    let mut tries = 0;
+    loop {
+        // Another mount of it, made meanwhile, is as good as our own.
+        if mount::is_mount_point(at)? {
+            break;
+        }
+        match mount::mount_ro(&device, at) {
+            Ok(_) => break,
+            Err(_) if tries + 1 < TRIES => {
+                tries += 1;
+                std::thread::sleep(GAP);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if tries > 0 {
+        let _ = skyward_sys::kmsg(&format!("metadata came after {tries} tries, and holds the settings"));
+    }
+    Ok(())
 }

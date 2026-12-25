@@ -131,14 +131,35 @@ impl Backlight {
         Ok(Backlight { path: dir.join("brightness"), top, floor, level })
     }
 
+    /// The raw level for `v`, a share of the panel's normal maximum as the
+    /// slider keeps it.
+    fn raw(&self, v: f32) -> u32 {
+        let v = v.clamp(0.0, 1.0);
+        if self.floor <= 1 {
+            return (v * self.top as f32).round() as u32;
+        }
+        // The panel lights only from its floor up, so the light the slider
+        // can set runs from floor/top to the whole of it. Spread the slider's
+        // places evenly across that range in the sRGB curve's code value,
+        // which the eye reads as equal steps of brightness. The HLG scale
+        // underneath is made for a panel that goes down to a fiftieth of its
+        // light: with the floor eating its bottom, its steps would bunch up
+        // at the dim end and leap at the bright one.
+        const GAMMA: f64 = 2.4;
+        let top = f64::from(self.top);
+        let low = f64::from(self.floor) / top;
+        let code = |y: f64| 1.055 * y.powf(1.0 / GAMMA) - 0.055;
+        let low_code = code(low);
+        let place = f64::from(skyward_ui::app::slider_place(v));
+        let y = ((low_code + (1.0 - low_code) * place + 0.055) / 1.055).powf(GAMMA);
+        (y * top).round().clamp(f64::from(self.floor), top) as u32
+    }
+
     /// Light the panel at `level` of its normal maximum, from the dimmest
     /// level the panel lights at to its top, or turn it off with `None`.
     /// The file is written only when the raw level changes.
     fn show(&mut self, level: Option<f32>) -> Result<()> {
-        let raw = level.map_or(0, |v| {
-            let span = self.top.saturating_sub(self.floor) as f32;
-            (self.floor as f32 + v.clamp(0.0, 1.0) * span).round() as u32
-        });
+        let raw = level.map_or(0, |v| self.raw(v));
         if raw != self.level {
             fs::write(&self.path, raw.to_string()).with_context(|| format!("write {}", self.path.display()))?;
             eprintln!("backlight {raw}");

@@ -25,8 +25,9 @@ corner_radius = 88
 # 背光下限（原始值，0..max_brightness=2047）。面板驱动（HX NT36672C）把低于
 # bl_4k_threshold=518 的写入一律当作 518 下发，实际低于 518 的部分不会改变
 # 任何亮度（内核日志：brightness(N) < bl_4k_threshold(518) remain backlight，
-# __panel_set_backlight 里 user(N) actual(518)）。滑块从 518 铺到 2047，
-# 否则滑块下面四分之三的行程都是死区。
+# __panel_set_backlight 里 user(N) actual(518)）。滑块铺在 518..2047 上，
+# 否则滑块下面四分之三的行程都是死区；这一段同时按 sRGB 曲线等感知步长
+# 分配，见 crates/skyward/src/ui.rs 的 Backlight::raw。
 backlight_floor = 518
 
 [modules]
