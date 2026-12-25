@@ -21,7 +21,8 @@
 
 - 开机 / 显示（MTK DRM，DSI）/ 触摸（`vivo_ts`）/ 滚动与惯性
 - data 解密（Trustonic TEE → keymint → gatekeeper，顺序见下节）
-- WLAN：扫描、连接、**记住密码并在下次启动自动连接**（存 `/mnt/vendor/persist/skyward-wlan`，0600）
+- WLAN：扫描、连接（芯片固件经 `conninfra_loader` 加载）
+  - 合并上游 0.6.1 后，跨重启保留网络改走上游的 `/metadata/skyward/networks.json`；原先写在 `/mnt/vendor/persist/skyward-wlan` 的本分支实现已移除，新路径在这台机器上**还没有实测**
 - MTP（`/sdcard` 直接可写）、adb
 - fastbootd：`fastboot devices` / `getvar` / `flash vendor_boot_a`（128 MB，约 14 MB/s）/ `reboot recovery`
 - 从 fastboot 回恢复模式时自动解密 data

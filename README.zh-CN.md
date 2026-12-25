@@ -1,7 +1,7 @@
 ![Skyward Recovery](assets/hero.jpg)
 
 > **本仓库是 iQOO Z8（vivo PD2314 / 天玑 8200）的移植分支，不是原版 Skyward。**
-> 代码在 [`pd2314` 分支](https://github.com/HU-6-oss/skyward/tree/pd2314)，移植说明见
+> 代码在 [`pd2314` 分支](https://github.com/HU-6-oss/skyward-pd2314)，移植说明见
 > [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)：这台机器没有 recovery 分区，
 > Skyward 装在 `vendor_boot` 里。
 
@@ -27,7 +27,7 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | --- | --- |
 | 开机、显示、触摸 | MTK DRM 与 `vivo_ts`；滚动和惯性按这台的手感调过 |
 | 解密 data | 锁屏图案或密码交给 Trustonic 的 TEE 校验；记住密码之后开机会自动解 |
-| WLAN | 扫描、连接，密码存在 `/mnt/vendor/persist/skyward-wlan`，下次开机自动连 |
+| WLAN | 扫描、连接，芯片固件和原厂一样经 `conninfra_loader` 加载 |
 | 连接电脑 | MTP 直通 `/sdcard`，adb 是免授权的 root shell |
 | fastbootd | `getvar`、刷 `vendor_boot_a`、`reboot recovery`（bootloader 自己的 fastboot 在这台机器上什么都写不了） |
 | 重启页 | 不列 EDL——联发科没有高通那个 9008 |
@@ -36,6 +36,11 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery——**在这台机器上还没有逐项验证**。
 它们和上面这些共用同一套界面与文件系统代码，能不能跑通要一件件试；试过的结果会补进这张表
 和 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
+
+这条分支已经跟上上游 Skyward 0.6.1（清空数据的多种选择、备份命名、文本编辑器、日志导出、
+adb 与 WLAN 开关跨重启保留等）。这些是上游的功能，在这台机器上同样属于上面说的未逐项验证。
+WLAN 密码的跨重启保留改用了上游的 `/metadata/skyward/networks.json`，取代了本分支原先写在
+`persist` 里的文件，这条新路径还没有在这台机器上试过。
 
 ## 支持的机型
 
@@ -58,7 +63,7 @@ fastboot reboot
 
 之后连接 WLAN，就可以在“设置”的“Skyward 更新”页面更新到最新版本，也可以在 Skyward 自己的“安装”页面安装解压出来的新版镜像。打开 **自动重新刷入 Skyward** 之后，系统更新或者刷机包覆盖 vendor_boot 的时候，Skyward 会重新刷回这个分区。
 
-Skyward 中的 adb 是 root shell，手机上无需授权：手机处于 recovery 的时候，任何人拿到手机和数据线都能访问其中的存储。
+Skyward 中的 adb 是 root shell，手机上无需授权：手机处于 recovery 的时候，任何人拿到手机和数据线都能访问其中的存储。在“设置”中关闭 **adb 调试** 之后，adb 不再开启，重新启动后仍然保持关闭，直到再次开启；`adb sideload`、文件传输和 fastboot 在关闭之后照常使用。
 
 ## 双系统的工作方式
 
@@ -146,4 +151,4 @@ cargo run --release -p skyward-preview -- target/preview --lang en
 
 ## 许可证
 
-[GPL-3.0-or-later](LICENSE)
+[AGPL-3.0-or-later](LICENSE)

@@ -1,7 +1,7 @@
 ![Skyward Recovery](assets/hero.jpg)
 
 > **This fork carries the iQOO Z8 (vivo PD2314, Dimensity 8200) port, not plain Skyward.**
-> The work is on the [`pd2314` branch](https://github.com/HU-6-oss/skyward/tree/pd2314);
+> The work is on the [`pd2314` branch](https://github.com/HU-6-oss/skyward-pd2314);
 > see [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md). This phone has no recovery
 > partition: Skyward lives in `vendor_boot`.
 
@@ -27,7 +27,7 @@ This branch is only for the iQOO Z8. What follows was **tried on the phone**:
 | --- | --- |
 | Booting, display, touch | MTK DRM and `vivo_ts`; scrolling and its inertia tuned to this panel |
 | Opening data | The screen lock is checked by the Trustonic TEE; with the password kept, a start opens it by itself |
-| Wi-Fi | Scan and join, the password kept in `/mnt/vendor/persist/skyward-wlan` for the next start |
+| Wi-Fi | Scan and join, the chip's firmware brought up through `conninfra_loader` as on stock |
 | The computer | MTP over `/sdcard`, and adb as a root shell that asks nothing |
 | fastbootd | `getvar`, flashing `vendor_boot_a`, `reboot recovery` (the bootloader's own fastboot writes nothing on this phone) |
 | The restart page | No EDL entry -- a MediaTek phone has no 9008 |
@@ -38,6 +38,13 @@ built-in file manager, the terminal, wiping, replacing the stock recovery -- has
 **not been tried one by one on this phone**.  It shares the same UI and filesystem
 code as the list above, so whether it runs here is a matter of trying it; what is
 tried goes into that table and into [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md).
+
+The branch has been brought up to upstream Skyward 0.6.1 (wipe choices, backup
+names, a text editor, log export, adb and WLAN switches kept between starts and
+more).  Those features are upstream's and share the same untried status here.  The
+Wi-Fi network kept between starts is now upstream's (`/metadata/skyward/networks.json`)
+in place of this branch's own file on `persist`, and that path has not been tried on
+this phone yet.
 
 ## Supported devices
 
@@ -73,7 +80,9 @@ Install page. With **Flash Skyward again** on, a system update or zip that write
 over `vendor_boot` gets Skyward back in it.
 
 adb in Skyward is a root shell that needs no authorization on the phone: anyone
-with the phone and a cable can reach its storage while it is in recovery.
+with the phone and a cable can reach its storage while it is in recovery. **adb
+debugging** in Settings turns it off, and it stays off across restarts until it is
+turned on again; `adb sideload`, file transfer and fastboot work either way.
 
 ## How dual boot works
 
@@ -219,4 +228,4 @@ for two texts that run into each other.
 
 ## License
 
-[GPL-3.0-or-later](LICENSE)
+[AGPL-3.0-or-later](LICENSE)
