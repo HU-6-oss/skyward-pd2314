@@ -548,6 +548,19 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     skyward_sys::kmsg(&format!("{nodes} device nodes given the owner their phone describes"))?;
     let props = skyward_info::installed_props(slot)?;
     adopt_installed_version(&props)?;
+    // The credential service loads the gatekeeper HAL its vendor build.prop
+    // names; the init here read its properties before the real vendor was
+    // mounted, so the property is unset and the service falls back to a
+    // variant some builds' service crashes on. Set what the installed
+    // system says, as its own init does.
+    if let Some(variant) = props.get("ro.hardware.gatekeeper").filter(|v| !v.is_empty())
+        && skyward_sys::prop("ro.hardware.gatekeeper").unwrap_or_default().is_empty()
+    {
+        match skyward_sys::set_prop("ro.hardware.gatekeeper", variant) {
+            Ok(()) => skyward_sys::kmsg(&format!("ro.hardware.gatekeeper is {variant}, as the installed system says"))?,
+            Err(e) => skyward_sys::kmsg(&format!("ro.hardware.gatekeeper was not set to {variant}: {e:#}"))?,
+        }
+    }
     // Without logd the phone's own programs still run, and only what they
     // log is lost, so why it did not start goes to the kernel log.
     if let Some(logd) = &cfg.logd

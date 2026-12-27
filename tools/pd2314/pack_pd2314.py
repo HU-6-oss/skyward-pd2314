@@ -109,6 +109,12 @@ def main():
             raise SystemExit(f"{a.stock} holds {e.name}, which is not a stock recovery")
 
     rd.replace(RECOVERY, read(a.binary))
+    # Android 15's libhardware loads every HAL through the linker's sphal
+    # namespace, which this recovery's linker configuration lacks (and the
+    # 15 linker crashes on); the Android 14 one opens them with plain dlopen.
+    libhardware = os.path.join(ASSETS, "libhardware.so")
+    if os.path.exists(libhardware) and rd.find("system/lib64/libhardware.so") is not None:
+        rd.replace("system/lib64/libhardware.so", read(libhardware))
     for command in COMMANDS:
         rd.link(command, "recovery")
     rd.add(SYSTEM_INIT, 0o755, read(a.system_init))
@@ -129,8 +135,9 @@ def main():
     # "must be in VINTF manifest" 被拒，于是整个 Wi-Fi 起不来。碎片目录它不看，
     # 所以直接写进清单本身。
     manifest = rd.find("system/etc/vintf/manifest.xml")
-    hal = read(os.path.join(ASSETS, "wifi-supplicant-hal.xml"))
-    rd.replace("system/etc/vintf/manifest.xml", manifest.data.replace(b"</manifest>", hal + b"</manifest>"))
+    if b"android.hardware.wifi.supplicant" not in manifest.data:
+        hal = read(os.path.join(ASSETS, "wifi-supplicant-hal.xml"))
+        rd.replace("system/etc/vintf/manifest.xml", manifest.data.replace(b"</manifest>", hal + b"</manifest>"))
 
     # AIDL 版 KeyMint：原厂 recovery 的 rc 只起 HIDL 的 keymaster-3/4/5，
     # 而 Skyward 要的是 AIDL 的 android.hardware.security.keymint.IKeyMintDevice/default
@@ -181,10 +188,14 @@ on property:recovery.service=1
     SOFT_GK = "vendor/lib64/hw/libSoftGatekeeper.so"
     MC_GK = "vendor/lib64/hw/libMcGatekeeper.so"
     soft, mc = rd.find(SOFT_GK), rd.find(MC_GK)
-    if soft is None or mc is None:
+    if mc is None:
         raise SystemExit("the ramdisk carries no Mc gatekeeper to put in the default's place")
-    rd.replace(SOFT_GK, mc.data)
-    print(f"gatekeeper: {SOFT_GK} now holds the Trustonic TA ({len(mc.data)} bytes)")
+    if soft is None:
+        rd.add(SOFT_GK, 0o644, mc.data)
+        print(f"gatekeeper: {SOFT_GK} added holding the Trustonic TA ({len(mc.data)} bytes)")
+    else:
+        rd.replace(SOFT_GK, mc.data)
+        print(f"gatekeeper: {SOFT_GK} now holds the Trustonic TA ({len(mc.data)} bytes)")
 
     entry = rd.find(PROP_DEFAULT)
     if entry is None:

@@ -20,6 +20,7 @@ const SKYWARD_FILES: &[&str] = &[
     "system/bin/unzip",
     "system/bin/zstd",
     "system/etc/init/skyward-mtp.rc",
+    "system/lib64/libhardware.so",
 ];
 
 /// The block Skyward appends to the stock `init.rc`; it starts with this
@@ -89,15 +90,31 @@ pub fn into_vendor_boot(skyward: &[u8], stock: &[u8], partition_size: usize, rem
         Ok(data)
     })?;
 
-    // gatekeeper: the default gatekeeper points at the soft implementation;
-    // Skyward's copy holds the Trustonic TA, put in its place where the new
-    // ramdisk still carries the TEE implementation to go with it.
-    if let Some(ours_gk) = ours_ramdisk.find(GATEKEEPER_SOFT)
-        && ramdisk.find(GATEKEEPER_SOFT).is_some()
-        && ramdisk.find(GATEKEEPER_MC).is_some()
-    {
-        let data = ours_gk.data.clone();
-        edit_entry(&mut ramdisk, GATEKEEPER_SOFT, |_| Ok(data))?;
+    // gatekeeper: the runtime property names no variant (the boot ramdisk's
+    // prop.default replaces the vendor one's), so the service loads
+    // gatekeeper.default.so, which the platform rc links to
+    // libSoftGatekeeper.so. Skyward's copy of that file holds the Trustonic
+    // implementation; ramdisks that carry only libMcGatekeeper.so get it
+    // made from that, so the default name reaches the TEE on either layout.
+    if let Some(mc) = ramdisk.find(GATEKEEPER_MC).map(|e| e.data.clone()) {
+        let mut soft = ramdisk
+            .find(GATEKEEPER_SOFT)
+            .or_else(|| ours_ramdisk.find(GATEKEEPER_SOFT))
+            .cloned()
+            .unwrap_or_else(|| Entry {
+                name: GATEKEEPER_SOFT.to_string(),
+                mode: 0o100644,
+                uid: 0,
+                gid: 0,
+                mtime: 0,
+                nlink: 1,
+                dev: (0, 0),
+                rdev: (0, 0),
+                data: Vec::new(),
+            });
+        soft.data = mc;
+        upsert(&mut ramdisk, &soft);
+        let _ = skyward_sys::kmsg("install: the default gatekeeper library is the Mc one of the new vendor_boot");
     }
 
     // prop.default: the same lines added to the stock one.
