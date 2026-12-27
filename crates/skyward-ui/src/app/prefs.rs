@@ -552,14 +552,15 @@ mod tests {
     }
 
     #[test]
-    fn the_strength_slider_taps_the_motor_as_strongly_as_it_is_let_go() {
+    fn the_strength_slider_taps_the_motor_as_it_moves_and_when_let_go() {
         let (f, i) = (fonts(), info());
         let mut app = App::new(Screen::Settings, W, H, PPD);
         let track = app.frame(&f, &i).hits.iter().find(|h| h.action == Action::Slider(Slider::Vibration)).unwrap().rect;
         let y = track.centre().1 - app.top().1;
         assert!(app.touch(Touch::Down(0, track.x + track.w * 0.25, y), &f, 0).is_empty());
         let x = track.x + track.h / 2.0 + (track.w - track.h) * 0.8;
-        assert!(app.touch(Touch::Move(0, x, y + 40.0), &f, 0).is_empty(), "nothing taps while the finger moves");
+        assert_eq!(app.touch(Touch::Move(0, x, y + 40.0), &f, 0), vec![Effect::Haptic], "the motor taps as the strength changes");
+        assert!(app.touch(Touch::Move(0, x + 1.0, y + 40.0), &f, 0).is_empty(), "a move too small for another step leaves it still");
         assert_eq!(app.touch(Touch::Up(0), &f, 0), vec![Effect::Haptic], "let go, the motor taps");
         assert!((app.state.vibration - 0.8).abs() < 1e-5);
         assert!(app.touch(Touch::Down(0, track.x - 50.0, y), &f, 0).is_empty());

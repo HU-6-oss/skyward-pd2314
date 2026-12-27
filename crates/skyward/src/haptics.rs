@@ -96,11 +96,14 @@ const SECOND_TICK: f32 = 0.79;
 /// The motor played through the LED class its driver puts it under: the
 /// driver plays it for `duration` milliseconds at `brightness` of
 /// `max_brightness`, started with `activate`, and stops it when the time is
-/// up. Its samples cannot be given, only the strength and the time, which
-/// is all a click and the ticks need.
+/// up. A driver that gives the motor a `gain` takes the strength there too,
+/// `brightness` alone being no amplitude on this one. Its samples cannot be
+/// given, only the strength and the time, which is all a click and the
+/// ticks need.
 struct Led {
     dir: PathBuf,
     top: u32,
+    gain: bool,
 }
 
 impl Led {
@@ -115,7 +118,8 @@ impl Led {
         for name in ["brightness", "duration", "activate"] {
             ensure!(dir.join(name).exists(), "{} holds no {name}", dir.display());
         }
-        Ok(Led { dir, top })
+        let gain = dir.join("gain").exists();
+        Ok(Led { dir, top, gain })
     }
 
     fn play(&self, ms: u32, share: f32) -> Result<Duration> {
@@ -125,6 +129,15 @@ impl Led {
         // The driver starts the motor when told to; where a driver starts it
         // as the brightness goes in, this only keeps it playing.
         self.write("activate", 1)?;
+        if self.gain {
+            // The gain reads back as 0x80 and takes a hex value with the
+            // prefix. Starting the motor puts it back to its default, so it
+            // is given while the motor plays.
+            let path = self.dir.join("gain");
+            if fs::write(&path, format!("0x{level:02x}")).is_err() {
+                let _ = skyward_sys::kmsg("haptics: the motor's gain did not take its value");
+            }
+        }
         Ok(Duration::from_millis(u64::from(ms)))
     }
 
@@ -136,10 +149,10 @@ impl Led {
     /// The two ticks of the screen going off, the second lighter.
     fn ticks(&self) -> Result<Duration> {
         let length = self.play(TICK_MS, TICKS_STRENGTH)?;
-        let (dir, top) = (self.dir.clone(), self.top);
+        let (dir, top, gain) = (self.dir.clone(), self.top, self.gain);
         std::thread::spawn(move || {
             std::thread::sleep(TICK_APART.saturating_sub(length));
-            let second = Led { dir, top };
+            let second = Led { dir, top, gain };
             if let Err(e) = second.play(TICK_MS, TICKS_STRENGTH * SECOND_TICK) {
                 let _ = skyward_sys::kmsg(&format!("haptics: the second tick did not play: {e:#}"));
             }

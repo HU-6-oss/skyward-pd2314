@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// How far the strength slider moves before the motor taps again while it
+/// is dragged, so its strength is felt as it changes.
+const VIBRATION_TAP_GAP: f32 = 0.05;
+
+/// Which tap of the motor the strength slider stands at.
+fn step(strength: f32) -> i32 {
+    (strength / VIBRATION_TAP_GAP).floor() as i32
+}
+
 /// 临时诊断：直接写内核日志，查清触摸为何落不到页面上。
 /// /dev/kmsg 必须一次 write_all 写完：分成多次 write（例如 writeln!）会被
 /// 拆成多条记录，内容落到下一条、把 skywarddiag: 前缀留给一个空行。
@@ -361,7 +370,14 @@ impl App {
                     self.dirty = true;
                 }
                 Drag::Slider(which, track) => {
+                    let before = self.state.vibration;
                     self.set_slider(&t, which, track, x);
+                    if which == Slider::Vibration
+                        && self.state.vibrate
+                        && step(self.state.vibration) != step(before)
+                    {
+                        fx.push(Effect::Haptic);
+                    }
                     self.drag = Drag::Slider(which, track);
                 }
                 Drag::Confirm { which, track, grab } => {
