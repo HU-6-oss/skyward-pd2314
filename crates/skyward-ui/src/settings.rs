@@ -76,6 +76,15 @@ pub struct Install {
     /// Skyward goes back into the recovery partitions an install writes
     /// over.
     pub keep_recovery: bool,
+    /// The package's bootloader (`lk`), or the custom image, is written.
+    pub flash_lk: bool,
+    /// The `seccfg` partition is cleared after a successful update.
+    pub clear_seccfg: bool,
+    /// vivo's `vr.ko` probe module is left out of the injected vendor_boot.
+    pub strip_probe: bool,
+    /// A bootloader image chosen from internal storage to write instead of
+    /// the package's own when "flash lk" is on.
+    pub custom_lk: Option<String>,
 }
 
 /// What a backup takes and where it goes.
@@ -144,7 +153,7 @@ impl Settings {
             file_transfer: state.file_transfer,
             adb: state.adb,
             wlan: state.wlan_on,
-            install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery },
+            install: Install { check_signature: state.check_signature, keep_recovery: state.keep_recovery, flash_lk: state.flash_lk, clear_seccfg: state.clear_seccfg, strip_probe: state.strip_probe, custom_lk: state.custom_lk.clone() },
             backup: Backup {
                 parts: names(&state.backup, &PARTS),
                 to: match state.backup_to {
@@ -210,6 +219,10 @@ impl Settings {
         state.wlan_on = self.wlan;
         state.check_signature = self.install.check_signature;
         state.keep_recovery = self.install.keep_recovery;
+        state.flash_lk = self.install.flash_lk;
+        state.clear_seccfg = self.install.clear_seccfg;
+        state.strip_probe = self.install.strip_probe;
+        state.custom_lk = self.install.custom_lk.clone();
         state.backup = picked(&self.backup.parts, &PARTS);
         match self.backup.to.as_str() {
             STORAGE => state.backup_to = Place::Storage,

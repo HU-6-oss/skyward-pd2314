@@ -15,6 +15,7 @@ mod android {
 
     const GET_FREE: u32 = 0x4C82;
     const CONFIGURE: u32 = 0x4C0A;
+    const CLEAR: u32 = 0x4C01;
 
     /// The device only ever reads. It stays pointed at the file until the
     /// recovery ends, which is as long as anything mounted from it lasts.
@@ -51,7 +52,35 @@ mod android {
     /// give its path. The device goes away once whatever is mounted from it
     /// is unmounted.
     pub fn attach(file: &Path, offset: u64, length: u64) -> Result<PathBuf> {
-        let backing = File::open(file).with_context(|| format!("open {}", file.display()))?;
+        configure(file, offset, length, true)
+    }
+
+    /// Open the whole of `file` as a block device that can be written,
+    /// giving somewhere a partition can be written without touching the
+    /// phone's own. Release it with [`detach`].
+    pub fn attach_rw(file: &Path, length: u64) -> Result<PathBuf> {
+        configure(file, 0, length, false)
+    }
+
+    /// Let go of the loop device `attach_rw` gave, pointing at `device`.
+    pub fn detach(device: &Path) -> Result<()> {
+        let fd = File::options()
+            .read(true)
+            .write(true)
+            .open(device)
+            .with_context(|| format!("open {}", device.display()))?;
+        if unsafe { libc::ioctl(fd.as_raw_fd(), CLEAR as libc::Ioctl, 0) } < 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| format!("let go of {}", device.display()));
+        }
+        Ok(())
+    }
+
+    fn configure(file: &Path, offset: u64, length: u64, read_only: bool) -> Result<PathBuf> {
+        let backing = if read_only {
+            File::open(file).with_context(|| format!("open {}", file.display()))?
+        } else {
+            File::options().read(true).write(true).open(file).with_context(|| format!("open {}", file.display()))?
+        };
         let control = File::open(CONTROL).with_context(|| format!("open {CONTROL}"))?;
         let number = unsafe { libc::ioctl(control.as_raw_fd(), GET_FREE as libc::Ioctl) };
         if number < 0 {
@@ -67,7 +96,7 @@ mod android {
         config.fd = backing.as_raw_fd() as u32;
         config.info.offset = offset;
         config.info.size_limit = length;
-        config.info.flags = READ_ONLY;
+        config.info.flags = if read_only { READ_ONLY } else { 0 };
         if unsafe { libc::ioctl(device.as_raw_fd(), CONFIGURE as libc::Ioctl, &mut config) } < 0 {
             return Err(std::io::Error::last_os_error()).with_context(|| format!("point {} at {}", path.display(), file.display()));
         }

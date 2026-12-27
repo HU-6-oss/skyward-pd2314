@@ -1,18 +1,59 @@
 //! update_engine_sideload, the phone's own program that applies an A/B
 //! update package: how it is started, and what it reports while it works.
 
-use crate::package::Update;
-
 /// Where the recovery ramdisk keeps it.
 pub const PROGRAM: &str = "/system/bin/update_engine_sideload";
 
-/// Its arguments for `update`, read from the file `package`; it writes
-/// its status lines to `status_fd`.
-pub fn arguments(package: &str, update: &Update, status_fd: i32) -> Vec<String> {
+/// One payload update_engine is to apply, and where it finds it: the
+/// package itself, served for the main payload, or a package beside it.
+pub struct Source<'a> {
+    pub path: &'a str,
+    pub offset: u64,
+    pub size: u64,
+    /// payload_properties.txt, handed to update_engine as its headers.
+    pub properties: &'a str,
+}
+
+/// Which names the engine reads its arguments by. Stock builds take
+/// `--payload`, `--offset`, `--headers` and `--size`. Some builds — vivo's,
+/// as on PD2314 — still show those flags in their help, but never read
+/// them: they take `--payloads`, `--offsets`, `--sizes` and `--headers_pair`
+/// instead, one entry per payload in each list, joined with `|`. Given the
+/// stock names they fall back on their defaults (`file:///data/payload.bin`,
+/// offset 0, size 0, no headers) and stop at once with "payloads size do not
+/// match", every payload needing a header of its own. `--help` names the
+/// flags a build reads, so ask it.
+fn reads_lists() -> bool {
+    let Ok(out) = std::process::Command::new(PROGRAM).arg("--help").output() else { return false };
+    let help = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    help.contains("--payloads")
+}
+
+/// Its arguments for `sources`; it writes its status lines to `status_fd`.
+pub fn arguments(sources: &[Source<'_>], status_fd: i32) -> Vec<String> {
+    arguments_for(reads_lists(), sources, status_fd)
+}
+
+fn arguments_for(lists: bool, sources: &[Source<'_>], status_fd: i32) -> Vec<String> {
+    let first = sources.first().expect("an update has a main payload");
+    if lists {
+        let join = |values: Vec<String>| values.join("|");
+        let paths = join(sources.iter().map(|source| format!("file://{}", source.path)).collect());
+        let offsets = join(sources.iter().map(|source| source.offset.to_string()).collect());
+        let sizes = join(sources.iter().map(|source| source.size.to_string()).collect());
+        let headers = join(sources.iter().map(|source| source.properties.to_string()).collect());
+        return vec![
+            format!("--payloads={paths}"),
+            format!("--offsets={offsets}"),
+            format!("--sizes={sizes}"),
+            format!("--headers_pair={headers}"),
+            format!("--status_fd={status_fd}"),
+        ];
+    }
     vec![
-        format!("--payload=file://{package}"),
-        format!("--offset={}", update.payload_offset),
-        format!("--headers={}", update.properties),
+        format!("--payload=file://{}", first.path),
+        format!("--offset={}", first.offset),
+        format!("--headers={}", first.properties),
         format!("--status_fd={status_fd}"),
     ]
 }
@@ -112,20 +153,49 @@ mod tests {
     use super::*;
     use crate::package::Metadata;
 
+    fn source<'a>(properties: &'a str) -> Source<'a> {
+        Source { path: "/sideload/package.zip", offset: 2365, size: 7_103_041_280, properties }
+    }
+
     #[test]
     fn the_command_line_is_the_one_recovery_builds() {
-        let update = Update {
-            payload_offset: 2365,
-            payload_size: 7_103_041_280,
-            properties: "FILE_HASH=abc=\nFILE_SIZE=7103041280\n".into(),
-            metadata: Metadata::default(),
-        };
         assert_eq!(
-            arguments("/sideload/package.zip", &update, 9),
+            arguments_for(false, &[source("FILE_HASH=abc=\nFILE_SIZE=7103041280\n")], 9),
             [
                 "--payload=file:///sideload/package.zip",
                 "--offset=2365",
                 "--headers=FILE_HASH=abc=\nFILE_SIZE=7103041280\n",
+                "--status_fd=9",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_reads_lists_gets_one_entry_in_each() {
+        assert_eq!(
+            arguments_for(true, &[source("FILE_HASH=abc=\nFILE_SIZE=6801150047\n")], 9),
+            [
+                "--payloads=file:///sideload/package.zip",
+                "--offsets=2365",
+                "--sizes=7103041280",
+                "--headers_pair=FILE_HASH=abc=\nFILE_SIZE=6801150047\n",
+                "--status_fd=9",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_package_beside_the_main_one_adds_an_entry_to_each_list() {
+        let main = Source { path: "/sideload/package.zip", offset: 1380, size: 6_801_150_047, properties: "FILE_SIZE=6801150047\n" };
+        let oem = Source { path: "/tmp/skyward-extra-0.zip", offset: 128, size: 20_000_000, properties: "FILE_SIZE=20000000\n" };
+        let vgc = Source { path: "/tmp/skyward-extra-1.zip", offset: 128, size: 12_000_000, properties: "FILE_SIZE=12000000\n" };
+        assert_eq!(
+            arguments_for(true, &[main, oem, vgc], 9),
+            [
+                "--payloads=file:///sideload/package.zip|file:///tmp/skyward-extra-0.zip|file:///tmp/skyward-extra-1.zip",
+                "--offsets=1380|128|128",
+                "--sizes=6801150047|20000000|12000000",
+                "--headers_pair=FILE_SIZE=6801150047\n|FILE_SIZE=20000000\n|FILE_SIZE=12000000\n",
                 "--status_fd=9",
             ]
         );

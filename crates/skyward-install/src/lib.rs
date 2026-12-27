@@ -9,6 +9,7 @@ pub mod blockmap;
 pub mod commands;
 pub mod fuse;
 pub mod image;
+pub mod inject;
 pub mod keep;
 pub mod ota;
 pub mod package;
@@ -79,7 +80,7 @@ pub const ENGINE_LOG: &str = "/skyward/run/update_engine.log";
 pub const SCRIPT_LOG: &str = "/skyward/run/install-script.log";
 
 /// What the screen asks of an install besides the package.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// This recovery goes back into the recovery partitions an install
     /// writes over.
@@ -87,6 +88,31 @@ pub struct Options {
     /// A zip with an install script runs only if it was signed with one of
     /// the keys the phone's updates are signed with.
     pub signed: bool,
+    /// The OEM package to fall back to when the phone does not say which
+    /// one of a full package's `oem_zip` entries it needs.
+    pub oem_package: Option<String>,
+    /// The VGC package to fall back to when the phone does not say which
+    /// one it needs.
+    pub vgc_package: Option<String>,
+    /// The dynamic app image package to fall back to when the phone or the
+    /// package does not say which one it needs.
+    pub dynamic_package: Option<String>,
+    /// The partition Skyward lives in, when it is not a `recovery`
+    /// partition of each slot: `vendor_boot` on a phone with no recovery
+    /// partition, so that an install writes Skyward back there.
+    pub recovery_partition: Option<String>,
+    /// Write the package's own bootloader (`lk`) instead of leaving the
+    /// phone's alone.
+    pub flash_lk: bool,
+    /// Clear the `seccfg` partition after a successful update.
+    pub clear_seccfg: bool,
+    /// Leave vivo's `vr.ko` probe module out when Skyward is laid into a
+    /// newly installed `vendor_boot`.
+    pub strip_probe: bool,
+    /// A custom bootloader image to write instead of the package's own
+    /// when [`Options::flash_lk`] is set; the package's is written when
+    /// the file is not there.
+    pub lk_image: Option<String>,
 }
 
 /// What the installer tells the screen, in the order it happens.

@@ -850,6 +850,14 @@ verify_signatures = "Verify zip signatures"
 verify_signatures_note = "When on, only zips signed with this phone's official keys install."
 flash_skyward_again = "Flash Skyward again"
 flash_skyward_again_note = "When on, Skyward goes back into the recovery partitions a system update or flashable zip writes over."
+flash_lk = "Flash lk"
+flash_lk_note = "When on, a system update flashes the lk partition: the custom lk file chosen under “Custom lk file” is written, or /sdcard/lk.img when none is chosen, or the package's stock lk when neither is there. The stock lk may not start this phone while it is unlocked, so leave this off unless needed."
+clear_seccfg = "Clear seccfg"
+clear_seccfg_note = "When on, a successful system update clears the seccfg partition. The unlock state is kept in seccfg, so clearing it returns the phone to the locked state; after flashing the stock lk it usually has to be cleared for the phone to start."
+custom_lk = "Custom lk file"
+custom_lk_none = "Not chosen: /sdcard/lk.img is used if there, else the package's stock lk"
+strip_probe = "Strip the vr.ko probe"
+strip_probe_note = "When on, laying Skyward into a newly installed vendor_boot removes vivo's vr.ko probe module and the module lists' references to it, as strip_probe does when the image is built on a computer."
 
 # How installing from each source is named: on the install page, and as
 # the title of the page that installs.

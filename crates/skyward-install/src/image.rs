@@ -40,9 +40,10 @@ const EXT4_MAGIC: (usize, &[u8]) = (1080, &[0x53, 0xef]);
 const SUPER: &str = "super";
 
 /// How a ramdisk is packed, by its first bytes: LZ4 in the legacy framing
-/// Android uses or the standard one, gzip, or a bare newc archive.
+/// Android uses or the standard one, zstd, gzip, or a bare newc archive.
 const LZ4_LEGACY: &[u8] = &[0x02, 0x21, 0x4c, 0x18];
 const LZ4_FRAME: &[u8] = &[0x04, 0x22, 0x4d, 0x18];
+const ZSTD: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 const GZIP: &[u8] = &[0x1f, 0x8b];
 const NEWC: &[u8] = b"070701";
 
@@ -356,6 +357,8 @@ fn find<T>(packed: impl Read, wanted: impl Fn(&str) -> bool, take: impl FnOnce(&
     let start = packed.fill_buf().context("read the ramdisk's first bytes")?;
     let mut rest: Box<dyn Read + '_> = if start.starts_with(LZ4_LEGACY) || start.starts_with(LZ4_FRAME) {
         Box::new(lz4_flex::frame::FrameDecoder::new(packed))
+    } else if start.starts_with(ZSTD) {
+        Box::new(zstd::stream::read::Decoder::new(packed).context("unpack a zstd ramdisk")?)
     } else if start.starts_with(GZIP) {
         Box::new(flate2::bufread::MultiGzDecoder::new(packed))
     } else if start.starts_with(NEWC) {
@@ -387,17 +390,22 @@ pub fn is_skyward<R: Read + Seek>(file: &mut R) -> Result<bool> {
 pub fn device_config<R: Read + Seek>(file: &mut R) -> Result<Option<Vec<u8>>> {
     let mut head = Vec::with_capacity(4096);
     file.take(4096).read_to_end(&mut head).context("read the image's first bytes")?;
-    if !head.starts_with(BOOT_MAGIC) {
+    let (position, size) = if head.starts_with(BOOT_MAGIC) {
+        let header = Header::parse(&mut Cursor::new(&head)).context("read the boot image header")?;
+        (header.ramdisk_position(), header.ramdisk_size())
+    } else if head.starts_with(VENDOR_BOOT_MAGIC) {
+        let header = VendorHeader::read(&mut Cursor::new(&head)).context("read the vendor boot image header")?;
+        (header.ramdisk_position(), header.vendor_ramdisk_size)
+    } else {
+        return Ok(None);
+    };
+    if size == 0 {
         return Ok(None);
     }
-    let header = Header::parse(&mut Cursor::new(&head)).context("read the boot image header")?;
-    if header.ramdisk_size() == 0 {
-        return Ok(None);
-    }
-    file.seek(SeekFrom::Start(header.ramdisk_position() as u64)).context("seek to the ramdisk")?;
-    let mut ramdisk = BufReader::new(file.take(u64::from(header.ramdisk_size())));
+    file.seek(SeekFrom::Start(position as u64)).context("seek to the ramdisk")?;
+    let mut ramdisk = BufReader::new(file.take(u64::from(size)));
     let start = ramdisk.fill_buf().context("read the ramdisk's first bytes")?;
-    if ![LZ4_LEGACY, LZ4_FRAME, GZIP, NEWC].iter().any(|magic| start.starts_with(magic)) {
+    if ![LZ4_LEGACY, LZ4_FRAME, ZSTD, GZIP, NEWC].iter().any(|magic| start.starts_with(magic)) {
         return Ok(None);
     }
     let read = |entry: &mut dyn Read| {

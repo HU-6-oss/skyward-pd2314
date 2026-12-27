@@ -184,6 +184,7 @@ impl App {
                     fx.push(Effect::ReadPlace(place, up));
                     return false;
                 }
+                self.state.choosing_lk = false;
             }
             Screen::FileInfo => {
                 self.state.file = None;

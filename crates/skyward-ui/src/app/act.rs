@@ -8,6 +8,9 @@ impl App {
         let l = self.state.lang;
         match action {
             Action::Open(s) => {
+                if matches!(s, Screen::Choose(_)) {
+                    self.state.choosing_lk = false;
+                }
                 if s == Screen::Search && self.screen() == Screen::Home && !self.split_active() {
                     // The bar moves up from where it stands unfolded: a
                     // page easing there for the keys gets there at once.
@@ -22,6 +25,12 @@ impl App {
                 return self.arrive_at(s);
             }
             Action::OpenData => return self.open_data(),
+            Action::ChooseLk => {
+                self.state.choosing_lk = true;
+                let s = Screen::Choose(Place::Storage);
+                self.open(s);
+                return self.arrive_at(s);
+            }
             Action::Remember(on) => {
                 self.state.remember = on;
                 self.refresh();
@@ -45,7 +54,12 @@ impl App {
                     self.go_home();
                 }
             }
-            Action::Back | Action::CloseSearch => return self.back(now),
+            Action::Back | Action::CloseSearch => {
+                if matches!(self.screen(), Screen::Choose(_)) {
+                    self.state.choosing_lk = false;
+                }
+                return self.back(now);
+            }
             Action::Theme { dark } => {
                 if self.state.dark != dark {
                     self.state.dark = dark;
@@ -84,6 +98,9 @@ impl App {
                     Switch::Verify => &mut self.state.verify,
                     Switch::Signature => &mut self.state.check_signature,
                     Switch::KeepRecovery => &mut self.state.keep_recovery,
+                    Switch::FlashLk => &mut self.state.flash_lk,
+                    Switch::ClearSeccfg => &mut self.state.clear_seccfg,
+                    Switch::StripProbe => &mut self.state.strip_probe,
                     Switch::ShowPassword => &mut self.state.show_password,
                     Switch::KeepBackups => &mut self.state.keep_backups,
                     Switch::KeepSystems => &mut self.state.keep_systems,
@@ -456,6 +473,15 @@ impl App {
                 let folder = self.state.folder(screen);
                 let entry = folder.entry(i).clone();
                 let path = folder.inside(&entry.name);
+                if self.state.choosing_lk && matches!(entry.kind, FileKind::File | FileKind::Link { folder: false, .. }) {
+                    self.state.custom_lk = Some(path);
+                    self.state.choosing_lk = false;
+                    self.leave(true);
+                    self.stack.pop();
+                    self.settle_page();
+                    self.refresh();
+                    return Vec::new();
+                }
                 match entry.kind {
                     FileKind::Folder { .. } | FileKind::Link { folder: true, .. } => {
                         let scroll = self.top().1;

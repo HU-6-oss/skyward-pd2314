@@ -22,6 +22,7 @@ rsa = "0.9.10"
 sha1 = { version = "0.10.7", features = ["oid"] }
 sha2 = { version = "0.10.9", features = ["oid"] }
 skyward-block = { path = "../skyward-block" }
+skyward-bootimg = { path = "../skyward-bootimg" }
 skyward-config = { path = "../skyward-config" }
 skyward-info = { path = "../skyward-info" }
 skyward-lp = { path = "../skyward-lp" }
@@ -33,6 +34,9 @@ zerocopy = { version = "0.8.63", features = ["derive"] }
 zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd = { version = "0.14.3", default-features = false }
 
+[target.'cfg(target_os = "android")'.dependencies]
+rust-fs-core = "0.4.4"
+rust-fs-erofs = "0.6.0"
+
 [dev-dependencies]
-skyward-bootimg = { path = "../skyward-bootimg" }
 tempfile = "3.27.0"

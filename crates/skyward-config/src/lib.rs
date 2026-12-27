@@ -319,11 +319,26 @@ pub struct Names {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Device {
+    /// Whether the OS version the configuration names is newer than
+    /// the phone's, which the recovery does not offer to install.
+    #[serde(default)]
     pub codename: String,
     #[serde(default)]
     pub brand: String,
     #[serde(default)]
     pub model: String,
+    /// The OEM package to fall back to when the phone does not say which
+    /// one of a full package's `oem_zip` entries it needs.
+    #[serde(default)]
+    pub oem_package: Option<String>,
+    /// The VGC package to fall back to when the phone does not say which
+    /// one it needs.
+    #[serde(default)]
+    pub vgc_package: Option<String>,
+    /// The dynamic app image package to fall back to when the phone or the
+    /// package does not say which one it needs.
+    #[serde(default)]
+    pub dynamic_package: Option<String>,
     #[serde(default = "default_true")]
     pub ab: bool,
     /// SoC marketing name shown on the About page.
@@ -336,6 +351,22 @@ pub struct Device {
     /// a MediaTek one enters its own download mode from the boot ROM.
     #[serde(default = "default_true")]
     pub edl: bool,
+    /// This phone's bootloader partition (`lk`) is modified and is what
+    /// starts the recovery; an install then leaves it alone unless the
+    /// install page's switch says to write a bootloader.
+    #[serde(default)]
+    pub lk_modified: bool,
+    /// A custom bootloader image to flash when the install page's switch
+    /// says to write one, instead of the package's own. A missing file
+    /// means the package's bootloader is written.
+    #[serde(default)]
+    pub lk_image: Option<String>,
+    /// The partition Skyward lives in on this phone, when it is not a
+    /// `recovery` partition of each slot: `vendor_boot` on a phone with
+    /// no recovery partition, which an install then writes Skyward back
+    /// into.
+    #[serde(default)]
+    pub recovery_partition: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

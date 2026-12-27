@@ -477,18 +477,73 @@ pub fn mounted_partitions(slot: Slot) -> Result<Vec<Mounted>> {
 /// Take the slot's mounted partitions away before an update writes over
 /// them: unmount them and remove their device-mapper devices. A partition
 /// whose mount point is in `busy` still has files in use; it only leaves
-/// the tree, and those files and its device stay until let go. /metadata
-/// stays mounted for the update.
+/// the tree, and those files and its device stay until let go. One that
+/// still has a holder `busy` did not name — the loop device that keeps a
+/// bundle of the phone's own libraries open from /mnt/system_ext/apex, say —
+/// is let go the same way rather than stopping the update. /metadata stays
+/// mounted for the update.
 pub fn release_partitions(slot: Slot, busy: &[PathBuf]) -> Result<()> {
     for m in mounted_partitions(slot)?.into_iter().rev() {
         if busy.contains(&m.mount_point) {
             mount::umount_detach_over(&m.mount_point)?;
-        } else {
-            mount::umount_over(&m.mount_point)?;
-            snapshots::unmap_snapshot(&m.partition)?;
+            continue;
         }
+        match mount::umount_over(&m.mount_point) {
+            Ok(()) => {}
+            Err(e) if is_busy(&e) => {
+                let mut held = loops_under(&m.mount_point);
+                if let Ok(device) = devnum(&m.device) {
+                    for (pid, name) in mount::holding(device).unwrap_or_default() {
+                        held.push(format!("{name} ({pid})"));
+                    }
+                }
+                note(&format!(
+                    "{} could not come off for the update, held by {}; it leaves the tree and keeps its device",
+                    m.mount_point.display(),
+                    if held.is_empty() { "no program it can name".to_string() } else { held.join(", ") }
+                ));
+                mount::umount_detach_over(&m.mount_point)?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        snapshots::unmap_snapshot(&m.partition)?;
     }
     Ok(())
+}
+
+/// Whether the failure is a filesystem that is still in use.
+fn is_busy(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|io| io.raw_os_error() == Some(libc::EBUSY))
+}
+
+/// The loop devices whose backing file lies under `point`: their filesystem
+/// is mounted elsewhere (as an apex bundle is), and while attached they
+/// count as a holder of the filesystem `point` is on.
+fn loops_under(point: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir("/sys/block") else { return found };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("loop") {
+            continue;
+        }
+        if let Ok(backing) = fs::read_to_string(entry.path().join("loop/backing_file")) {
+            let backing = backing.trim();
+            if Path::new(backing).starts_with(point) {
+                found.push(format!("{name} ({backing})"));
+            }
+        }
+    }
+    found
+}
+
+/// A line in the kernel's log, where the recovery keeps its record.
+fn note(text: &str) {
+    use std::io::Write;
+    if let Ok(mut log) = fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+        let _ = writeln!(log, "skyward: {text}");
+    }
 }
 
 /// Undo `mount_partitions`: unmount the slot's partitions where their own

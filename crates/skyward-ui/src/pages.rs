@@ -934,11 +934,28 @@ pub fn install(cx: &Ctx) -> Frame {
     let signature = widgets::list(&mut c, t, f, y, &[check]);
     out.extend(hits(&signature.rows, &[Action::Toggle(Switch::Signature)]));
     let mut y = widgets::footnote(&mut c, t, f, signature.bottom, l.pick(texts::install::VERIFY_SIGNATURES_NOTE));
-    if cx.state.recovery_partitions {
+    if cx.state.recovery_partitions || cx.state.keep_partition {
         let row = Row::new(l.pick(texts::install::FLASH_SKYWARD_AGAIN)).trail(Trail::Switch(cx.state.keep_recovery));
         let options = widgets::list(&mut c, t, f, y + t.m.card_gap, &[row]);
         out.extend(hits(&options.rows, &[Action::Toggle(Switch::KeepRecovery)]));
         y = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::install::FLASH_SKYWARD_AGAIN_NOTE));
+    }
+    if cx.state.lk_modified {
+        let chosen = cx.state.custom_lk.clone().unwrap_or_else(|| l.pick(texts::install::CUSTOM_LK_NONE).to_string());
+        let rows = [
+            Row::new(l.pick(texts::install::FLASH_LK)).trail(Trail::Switch(cx.state.flash_lk)),
+            Row::new(l.pick(texts::install::CLEAR_SECCFG)).trail(Trail::Switch(cx.state.clear_seccfg)),
+            Row::new(l.pick(texts::install::STRIP_PROBE)).trail(Trail::Switch(cx.state.strip_probe)),
+            Row::new(l.pick(texts::install::CUSTOM_LK)).subtitle(&chosen).trail(Trail::Arrow),
+        ];
+        let options = widgets::list(&mut c, t, f, y + t.m.card_gap, &rows);
+        out.extend(hits(
+            &options.rows,
+            &[Action::Toggle(Switch::FlashLk), Action::Toggle(Switch::ClearSeccfg), Action::Toggle(Switch::StripProbe), Action::ChooseLk],
+        ));
+        let y0 = widgets::footnote(&mut c, t, f, options.bottom, l.pick(texts::install::FLASH_LK_NOTE));
+        let y1 = widgets::footnote(&mut c, t, f, y0, l.pick(texts::install::CLEAR_SECCFG_NOTE));
+        y = widgets::footnote(&mut c, t, f, y1, l.pick(texts::install::STRIP_PROBE_NOTE));
     }
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::INSTALL), top)
 }

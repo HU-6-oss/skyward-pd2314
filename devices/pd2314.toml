@@ -14,6 +14,22 @@ soc = { hans = "联发科 天玑 8200", hant = "聯發科 天璣 8200", en = "Me
 os_version_prop = "ro.vivo.build.version"
 # 联发科没有 EDL（那是高通的 9008）：本机对应的是 BROM/PreLoader，重启页不列。
 edl = false
+# vivo 全量包在 oem_zip/ 里带着所有机型的 OEM、VGC 和 dyn 子包，主 payload 之外的
+# oem/vgc 分区要随主 payload 一起交给 update_engine_sideload，否则新槽位 first-stage
+# 找不到 oem/vgc 起不来。这里写本机的三个子包，避免自动匹配失败时无从选择。
+oem_package = "oem_zip/oem_PD2314_N_NULL_NULL.zip"
+vgc_package = "oem_zip/vgc_V000_PD2314MA.zip"
+dynamic_package = "oem_zip/dyn_PD2314_DYNN.zip"
+# 本机的 lk 是改过的（带 Skyward 的引导改动），安装系统更新默认不写 lk：
+# 引擎对 lk 的写入会被重定向到临时文件。安装页有两个独立开关：
+# 「刷写 lk」打开时写 lk——内部存储根目录有 lk.img 就写这个自定义镜像，
+# 否则写包里的原厂 lk；「清除 seccfg 分区」打开时清空 seccfg（会回锁）。
+lk_modified = true
+lk_image = "/sdcard/lk.img"
+# 本机没有 recovery 分区，Skyward 装在 vendor_boot（每槽一个）。安装系统更新时
+# 引擎会把目标槽位的 vendor_boot 改写成原厂 recovery，这里让 Skyward 把当前
+# vendor_boot 里的自己回刷到新槽位，安装完新系统仍能进 Skyward。
+recovery_partition = "vendor_boot"
 
 [display]
 width = 1080

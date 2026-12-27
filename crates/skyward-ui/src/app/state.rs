@@ -95,9 +95,27 @@ pub struct State {
     /// The phone keeps its recovery in a partition of each slot, which the
     /// install page then offers to keep Skyward in.
     pub recovery_partitions: bool,
+    /// The phone keeps Skyward in the partition `recovery_partition` names
+    /// (its `vendor_boot` where it has no recovery partition), which the
+    /// install writes back after an update.
+    pub keep_partition: bool,
     /// Skyward goes back into the recovery partitions an install writes
     /// over.
     pub keep_recovery: bool,
+    /// This phone's bootloader (`lk`) is modified, so the install page
+    /// offers to write the package's own bootloader instead.
+    pub lk_modified: bool,
+    /// The package's own bootloader is written, or the custom image for it.
+    pub flash_lk: bool,
+    /// The `seccfg` partition is cleared after a successful update.
+    pub clear_seccfg: bool,
+    /// vivo's `vr.ko` probe module is left out of the injected vendor_boot.
+    pub strip_probe: bool,
+    /// A bootloader image the user chose from internal storage, written
+    /// instead of the package's own when "flash lk" is on.
+    pub custom_lk: Option<String>,
+    /// The file chooser is open to pick the custom bootloader image.
+    pub choosing_lk: bool,
     /// How Skyward went back into the recovery partitions the install
     /// wrote over, where it did.
     pub reflash: Option<Reflash>,
@@ -311,7 +329,14 @@ impl Default for State {
             script_output: Vec::new(),
             check_signature: false,
             recovery_partitions: false,
+            keep_partition: false,
             keep_recovery: true,
+            lk_modified: false,
+            flash_lk: false,
+            clear_seccfg: false,
+            strip_probe: true,
+            custom_lk: None,
+            choosing_lk: false,
             reflash: None,
             mounts: Ok(Vec::new()),
             mount_failure: None,

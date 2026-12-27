@@ -787,11 +787,72 @@ fn adopt_installed_version(props: &std::collections::HashMap<String, String>) ->
 /// the start. The settings kept are read next, for whether adb is on, and
 /// where it is adb comes up before anything else, so a failure later on
 /// can be inspected; file transfer joins the port once the screen starts.
+/// Temporary field diagnostics: dump super metadata and update state to
+/// /tmp/diag.txt, readable by adb (this process runs as root).
+#[cfg(target_os = "android")]
+fn diagnose() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let mut out = String::new();
+    let super_dev = std::path::Path::new(skyward_block::BY_NAME).join("super");
+    for slot in 0..2u32 {
+        match skyward_lp::read(&super_dev, slot) {
+            Ok(md) => out.push_str(&format!("=== super metadata slot {slot} ===\n{md:#?}\n")),
+            Err(e) => out.push_str(&format!("=== super metadata slot {slot} error: {e:#}\n")),
+        }
+    }
+    out.push_str(&format!("current_slot = {:?}\n", skyward_vab::current_slot()));
+    out.push_str(&format!("snapshot_state = {:?}\n", skyward_vab::snapshot_state()));
+    let misc = skyward_sys::bcb::misc();
+    out.push_str(&format!("misc = {:?}\n", misc));
+    match skyward_sys::bcb::read(&misc) {
+        Ok(msg) => out.push_str(&format!("misc message = {msg:?}\n")),
+        Err(e) => out.push_str(&format!("misc unreadable: {e:#}\n")),
+    }
+    let script = r#"
+echo ==props==
+getprop | grep -E 'slot|vota|ota|vivo|vgc|oem|build.version|dyn' | sort
+echo ==cmdline==
+cat /proc/cmdline
+echo ==mounts==
+cat /proc/mounts
+echo ==metadata-list==
+ls -la /metadata /metadata/ota /metadata/vota /metadata/skyward 2>&1
+find /metadata/ota /metadata/vota -maxdepth 4 2>&1 | head -80
+for f in /metadata/ota/state /metadata/ota/snapshot/state /metadata/ota/snapshot/update-state /metadata/vota/* /metadata/vota/*/*; do [ -f "$f" ] && { echo "--- $f"; cat "$f"; echo; }; done 2>&1 | head -120
+echo ==dm==
+ls -l /dev/block/mapper/
+for d in /sys/block/dm-*; do echo "$d $(cat $d/dm/name 2>/dev/null) size=$(cat $d/size 2>/dev/null)"; done
+echo ==bcb==
+dd if=/dev/block/by-name/misc bs=4096 count=1 2>/dev/null | od -Ax -tx1 -N 2048 | head -40
+echo ==super-byname==
+ls -l /dev/block/by-name/super /dev/block/by-name/misc /dev/block/by-name/vbmeta_a /dev/block/by-name/vbmeta_b /dev/block/by-name/boot_a /dev/block/by-name/boot_b /dev/block/by-name/vendor_boot_a /dev/block/by-name/vendor_boot_b /dev/block/by-name/dtbo_a /dev/block/by-name/dtbo_b 2>&1
+"#;
+    match std::process::Command::new("/system/bin/sh").args(["-c", script]).output() {
+        Ok(o) => {
+            out.push_str("=== shell stdout ===\n");
+            out.push_str(&String::from_utf8_lossy(&o.stdout));
+            out.push_str("=== shell stderr ===\n");
+            out.push_str(&String::from_utf8_lossy(&o.stderr));
+        }
+        Err(e) => out.push_str(&format!("shell failed: {e}\n")),
+    }
+    let _ = std::fs::set_permissions("/tmp", PermissionsExt::from_mode(0o1777));
+    if let Ok(mut f) = std::fs::File::create("/tmp/diag.txt") {
+        let _ = f.write_all(out.as_bytes());
+    }
+    let _ = std::fs::set_permissions("/tmp/diag.txt", PermissionsExt::from_mode(0o644));
+    let _ = std::fs::write("/tmp/diag.done", "1");
+    let _ = std::fs::set_permissions("/tmp/diag.done", PermissionsExt::from_mode(0o644));
+}
+
 /// Then the boot request in misc is read. A request whose work
 /// goes on stays in misc until the work is done; any other is cleared at
 /// once, so that any reboot from here boots the system. Failures go to the
 /// kernel log and still end the process, which init then starts again.
 fn recovery() -> Result<()> {
+    #[cfg(target_os = "android")]
+    diagnose();
     use std::os::unix::fs::PermissionsExt;
     // 手机的服务目录可能是用系统版 libbinder 建的（vivo 的 recovery 就是），
     // 那个版本只认 "SYST" 这个调用头，认不出 "RECO"：先问一次它认哪个，

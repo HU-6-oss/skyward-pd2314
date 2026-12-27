@@ -735,6 +735,26 @@ mod tests {
     }
 
     #[test]
+    fn the_install_page_offers_to_flash_a_bootloader_where_it_is_modified() {
+        let (f, i) = (fonts(), info());
+        let mut app = opened(Screen::Install, &f, &i);
+        let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Toggle(Switch::FlashLk));
+        assert!(!offered(&mut app), "a phone whose bootloader is stock");
+        app.state.lk_modified = true;
+        app.refresh();
+        assert!(offered(&mut app));
+        assert!(!app.state.flash_lk, "off until turned on");
+        tap(&mut app, &f, &i, Action::Toggle(Switch::FlashLk));
+        assert!(app.state.flash_lk);
+        let offered = |app: &mut App| app.frame(&f, &i).hits.iter().any(|h| h.action == Action::Toggle(Switch::ClearSeccfg));
+        assert!(offered(&mut app));
+        assert!(!app.state.clear_seccfg, "a switch of its own, off until turned on");
+        tap(&mut app, &f, &i, Action::Toggle(Switch::ClearSeccfg));
+        assert!(app.state.clear_seccfg);
+        assert!(app.state.flash_lk, "the two switches do not turn each other");
+    }
+
+    #[test]
     fn the_install_page_offers_to_check_a_zips_signature_off_until_turned_on() {
         let (f, i) = (fonts(), info());
         let mut app = opened(Screen::Install, &f, &i);

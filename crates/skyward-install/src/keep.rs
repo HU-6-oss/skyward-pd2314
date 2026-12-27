@@ -25,6 +25,7 @@ pub struct Held {
 /// an install, and what each slot's partition held then, slot A first.
 pub struct Kept {
     dir: PathBuf,
+    partition: String,
     image: Vec<u8>,
     own: [u8; 32],
     before: [Held; 2],
@@ -36,28 +37,45 @@ impl Kept {
     /// slot does not hold Skyward, as when it was started without being
     /// flashed.
     pub fn hold(dir: &Path, current: Slot) -> Result<Option<Kept>> {
-        let (a, image_a) = read(&image::device(dir, PARTITION, Slot::A))?;
-        let (b, image_b) = read(&image::device(dir, PARTITION, Slot::B))?;
+        Self::hold_in(dir, PARTITION, current)
+    }
+
+    /// Hold this recovery from `partition` of each slot among the links in
+    /// `dir`: a phone that has no `recovery` partition keeps this recovery
+    /// in `vendor_boot` instead.
+    pub fn hold_in(dir: &Path, partition: &str, current: Slot) -> Result<Option<Kept>> {
+        let (a, image_a) = read(&image::device(dir, partition, Slot::A))?;
+        let (b, image_b) = read(&image::device(dir, partition, Slot::B))?;
         let (held, image) = match current {
             Slot::A => (a, image_a),
             Slot::B => (b, image_b),
         };
-        Ok(held.skyward.then(|| Kept { dir: dir.to_path_buf(), image, own: held.digest, before: [a, b] }))
+        Ok(held.skyward.then(|| Kept { dir: dir.to_path_buf(), partition: partition.to_string(), image, own: held.digest, before: [a, b] }))
+    }
+
+    /// The partition this copy of Skyward was held from.
+    pub fn partition(&self) -> &str {
+        &self.partition
+    }
+
+    /// The held image itself, as its partition held it.
+    pub fn image(&self) -> &[u8] {
+        &self.image
     }
 
     /// The slots whose recovery partition gets this recovery back, by what
     /// the partitions hold once the install is done; `next` is the slot
     /// that starts next.
     pub fn wanted(&self, next: Slot) -> Result<Vec<Slot>> {
-        let (a, _) = read(&image::device(&self.dir, PARTITION, Slot::A))?;
-        let (b, _) = read(&image::device(&self.dir, PARTITION, Slot::B))?;
+        let (a, _) = read(&image::device(&self.dir, &self.partition, Slot::A))?;
+        let (b, _) = read(&image::device(&self.dir, &self.partition, Slot::B))?;
         Ok(restore(self.before, [a, b], self.own, next))
     }
 
     /// Write this recovery into the recovery partitions of `slots` and read
     /// each back; `progress` hears the bytes so far, of all.
     pub fn write(&self, slots: &[Slot], progress: &mut dyn FnMut(u64, u64)) -> Result<()> {
-        let devices: Vec<PathBuf> = slots.iter().map(|&slot| image::device(&self.dir, PARTITION, slot)).collect();
+        let devices: Vec<PathBuf> = slots.iter().map(|&slot| image::device(&self.dir, &self.partition, slot)).collect();
         // A recovery partition is marked read-only where the system is
         // written, as the phone's own recovery leaves it; the write this
         // recovery has of itself is the one that has it written at all.

@@ -17,14 +17,16 @@ use crate::script::{self, Bar, Request};
 use crate::signature::{self, Verdict};
 use crate::{Command, Event, Failure, Options, Outcome, Reflash, Refusal, Stage, ENGINE_LOG, SCRIPT_LOG};
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
+use fs_core::BlockRead;
+use fs_erofs::Filesystem;
 use skyward_sys::worker::{Teller, Worker};
 use skyward_sys::{kmsg, prop};
 use skyward_vab::{Slot, SlotMaps, SnapshotState};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{symlink, FileExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -431,8 +433,23 @@ fn conclude(done: Done, served: Result<Option<Fault>>, origin: Origin) -> Outcom
 /// of its file, where it is one on the phone.
 fn install<S>(ctx: &mut Context, mount: &Mount<S>, size: u64, file_name: Option<&str>) -> Result<Done> {
     let file = File::open(fuse::PACKAGE).context("open the package")?;
-    let package = package::identify(BufReader::with_capacity(1 << 16, file))?;
+    let identity = skyward_vab::current_slot().ok().flatten().map(identity).unwrap_or_default();
+    let select = package::Select {
+        oem: ctx.options.oem_package.as_deref(),
+        vgc: ctx.options.vgc_package.as_deref(),
+        dynamic: ctx.options.dynamic_package.as_deref(),
+        identity: Some(&identity),
+    };
+    let package = package::identify_selected(BufReader::with_capacity(1 << 16, file), select)?;
     let _ = kmsg(&format!("install: {}", describe(&package)));
+    if let Package::Update(update) = &package {
+        let beside: Vec<&str> = update.extras.iter().map(|extra| extra.name.as_str()).collect();
+        let _ = kmsg(&format!(
+            "install: beside the main payload: {}; dynamic app image: {}",
+            if beside.is_empty() { "none".to_string() } else { beside.join(", ") },
+            update.dynamic.as_ref().map_or("none".to_string(), |dynamic| dynamic.name.clone())
+        ));
+    }
     match package {
         Package::Update(update) => update_system(ctx, mount, &update),
         // The system asks for packages that install themselves, as Android's
@@ -564,9 +581,17 @@ fn describe(package: &Package) -> String {
 
 fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Result<Done> {
     let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-    if let Err(refusal) = package::check(update, &phone(slot)?) {
+    let build = phone(slot)?;
+    if let Err(refusal) = package::check(update, &build) {
         return Ok(Done::Decided(Outcome::Refused(refusal)));
     }
+    // Going back to an older build erases user data; so does a package
+    // that explicitly asks for it. An upgrade, or the same build put back
+    // again, keeps data even when vivo's `wipe-data=true` is in its
+    // description.
+    let downgrade = build.installed.as_ref().is_some_and(|installed| update.post_timestamp() < installed.timestamp);
+    let wipe = update.wipes() || (downgrade && update.wipes_data());
+    let _ = kmsg(&format!("install: {}; user data {}", if downgrade { "a downgrade" } else { "an upgrade or the same build again" }, if wipe { "is erased" } else { "stays" }));
     if let Some(refusal) = short_of_charge(ctx.origin)? {
         return Ok(Done::Decided(Outcome::Refused(refusal)));
     }
@@ -579,7 +604,6 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
         return Ok(Done::Decided(Outcome::Cancelled));
     }
     let version = update.version().map(str::to_string);
-    let wipe = update.wipes();
     if waits(ctx.origin, wipe) {
         ctx.send(Event::Ready { version: version.clone(), wipe });
         match ctx.commands.recv() {
@@ -592,26 +616,452 @@ fn update_system<S>(ctx: &mut Context, mount: &Mount<S>, update: &Update) -> Res
     let kept = hold(ctx, slot)?;
     installed_boot_set()?;
     detach_once(ctx)?;
-    // update_engine mounts /metadata itself, as in the stock recovery, keeps
-    // the update's state there, and unmounts it when done. The recovery
-    // reads the state from it read-only again afterwards.
-    let metadata = Path::new(METADATA);
-    if skyward_block::mount::is_mount_point(metadata)? {
-        skyward_block::mount::umount(metadata)?;
+    // vivo's engine writes the update's state (where the new blocks lie in
+    // their snapshots) to /metadata/ota, but does not mount /metadata
+    // itself: vivo's recovery leaves it mounted read-write from the first
+    // stage. Keep it mounted and make it writable for the engine, then
+    // read-only again; unmounted, the engine wrote the new system's blocks
+    // but not where to find them, and the other slot did not start.
+    writable_metadata().context("make /metadata writable for the update")?;
+    vab_write_over(update);
+    // The bootloader on this phone is modified to start this recovery and
+    // the system it runs; the OTA package carries the stock bootloader,
+    // which does not boot the phone. Send the engine's writes to the
+    // bootloader partitions into a file instead of the partitions
+    // themselves, and check afterwards that they were not touched. With
+    // the install page's switch on, a bootloader is written on purpose:
+    // a custom image where one is on the phone, the package's own
+    // otherwise. Clearing `seccfg` is a switch of its own, carried out
+    // after a successful update unless the switch on lk was meant to
+    // flash one and could not.
+    let lk = ctx.options.flash_lk.then(|| lk_to_flash(&ctx.options));
+    let lks = match &lk {
+        None | Some(LkToFlash::Custom { .. }) | Some(LkToFlash::Unusable(_)) => keep_lk(),
+        Some(LkToFlash::Package) => {
+            let _ = kmsg("install: lk will be flashed from the package");
+            Vec::new()
+        }
+    };
+    if let Some(choice) = &lk {
+        match choice {
+            LkToFlash::Package => {}
+            LkToFlash::Custom { path, bytes } => {
+                let _ = kmsg(&format!("install: custom lk {} ({} bytes) is flashed after the update", path.display(), bytes.len()));
+            }
+            LkToFlash::Unusable(why) => {
+                let _ = kmsg(&format!("install: lk is not flashed: {why}"));
+            }
+        }
+    }
+    if ctx.options.clear_seccfg {
+        let _ = kmsg("install: seccfg is cleared after a successful update");
     }
     let code = apply(ctx, mount, update);
+    restore_lk(&lks);
+    let _ = kmsg(&format!("install: engine ended {code:?}; snapshot state {:?}", skyward_vab::snapshot_state()));
     if let Err(e) = remount_metadata() {
-        let _ = kmsg(&format!("install: /metadata not mounted again: {e:#}"));
+        let _ = kmsg(&format!("install: /metadata not read-only again: {e:#}"));
     }
     Ok(match code? {
         0 => {
+            // Whether the bootloader is as the switches asked: nothing
+            // meant to be flashed was left out.
+            let lk_done = match &lk {
+                None | Some(LkToFlash::Package) => true,
+                Some(LkToFlash::Custom { bytes, .. }) => {
+                    let wrote = write_lk(bytes, slot.other());
+                    if !wrote {
+                        let _ = kmsg("install: the custom lk was not written");
+                    }
+                    wrote
+                }
+                Some(LkToFlash::Unusable(_)) => false,
+            };
+            if ctx.options.clear_seccfg {
+                if lk_done {
+                    clear_seccfg();
+                } else {
+                    let _ = kmsg("install: lk was not flashed, so seccfg is not cleared");
+                }
+            }
+            if !wipe {
+                keep_data_over_wipe(update);
+            }
+            // The dynamic app image writes into data. A package that erases
+            // data afterwards would erase it again, so do not run it then.
+            let dyn_result = match &update.dynamic {
+                Some(dynamic) if !wipe => run_dyn(ctx, dynamic),
+                Some(_) => {
+                    let _ = kmsg("install: the dynamic app image is skipped because the update erases data");
+                    Ok(0)
+                }
+                None => Ok(0),
+            };
+            // Put this recovery back before reporting a failed dyn script:
+            // an update that wrote over the recovery partition must not
+            // leave the stock recovery behind because of a later step.
             if let Some(kept) = &kept {
                 reflash(ctx, kept, Ok(slot.other()));
             }
-            Done::Decided(Outcome::Installed { slot: slot.other(), wipe })
+            let dyn_code = dyn_result?;
+            if dyn_code == 0 {
+                Done::Decided(Outcome::Installed { slot: slot.other(), wipe })
+            } else {
+                Done::Script { code: dyn_code, wipe_cache: false }
+            }
         }
         code => Done::Engine(code),
     })
+}
+
+/// The bootloader partitions under `/dev/block/by-name`: `lk`, `lk_a`,
+/// `lk_b`, `lk1`, `lk2`, whatever this phone has.
+fn lk_partitions() -> Vec<PathBuf> {
+    let dir = Path::new(skyward_block::BY_NAME);
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else { return found };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let bytes = name.as_bytes();
+        let lk = name == "lk" || (name.starts_with("lk") && bytes.get(2).is_some_and(|c| *c == b'_' || c.is_ascii_digit()));
+        if lk {
+            found.push(entry.path());
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Where update_engine was sent to write in place of a bootloader
+/// partition, and how to put the partition's name back.
+struct Diverted {
+    saved: PathBuf,
+    device: PathBuf,
+    backing: PathBuf,
+}
+
+/// A bootloader partition as it was before the update, and where the
+/// engine's writes to it were sent instead.
+struct KeptLk {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    diverted: Option<Diverted>,
+}
+
+/// What an install with the "flash lk" switch on writes into the
+/// bootloader partition.
+enum LkToFlash {
+    /// The package's own lk, written by update_engine itself.
+    Package,
+    /// A custom image found on the phone, written over the partition after
+    /// the engine has run.
+    Custom { path: PathBuf, bytes: Vec<u8> },
+    /// The switch was on but the custom image could not be used; nothing
+    /// is written and `seccfg` is left as it is.
+    Unusable(String),
+}
+
+/// The bootloader to write when the switch is on: the custom image the
+/// configuration names if it is on the phone, the package's own otherwise.
+fn lk_to_flash(options: &Options) -> LkToFlash {
+    let Some(configured) = options.lk_image.as_deref() else { return LkToFlash::Package };
+    let mut candidates = vec![PathBuf::from(configured)];
+    if let Some(rest) = configured.strip_prefix("/sdcard/") {
+        candidates.push(Path::new("/data/media/0").join(rest));
+    }
+    let Some(path) = candidates.into_iter().find(|p| p.exists()) else { return LkToFlash::Package };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) => return LkToFlash::Unusable(format!("{} could not be read: {e:#}", path.display())),
+    };
+    if bytes.is_empty() {
+        return LkToFlash::Unusable(format!("{} is empty", path.display()));
+    }
+    if let Ok(size) = skyward_block::size_bytes(Path::new(skyward_block::BY_NAME).join("lk"))
+        && bytes.len() as u64 > size
+    {
+        return LkToFlash::Unusable(format!("{} is {} bytes, larger than the lk partition ({size})", path.display(), bytes.len()));
+    }
+    LkToFlash::Custom { path, bytes }
+}
+
+/// Write a custom bootloader image into `target`'s `lk` partition, if it
+/// fits, and read it back; whether it is there.
+fn write_lk(bytes: &[u8], target: Slot) -> bool {
+    let slotted = format!("lk{}", target.suffix());
+    let mut wrote = false;
+    for path in lk_partitions() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name != "lk" && name != slotted {
+            continue;
+        }
+        match skyward_block::size_bytes(&path) {
+            Ok(size) if bytes.len() as u64 <= size => {
+                let already = read_partition(&path, bytes.len() as u64).map(|now| now == bytes).unwrap_or(false);
+                match write_partition(&path, bytes) {
+                    Ok(()) => {
+                        let same = read_partition(&path, bytes.len() as u64).map(|now| now == bytes).unwrap_or(false);
+                        let _ = kmsg(&format!(
+                            "install: custom lk ({} bytes) {} {} and {}",
+                            bytes.len(),
+                            if already { "was already in" } else { "written to" },
+                            path.display(),
+                            if same { "reads back the same" } else { "does NOT read back the same" }
+                        ));
+                        if same {
+                            wrote = true;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = kmsg(&format!("install: custom lk was NOT written to {}: {e:#}", path.display()));
+                    }
+                }
+            }
+            Ok(size) => {
+                let _ = kmsg(&format!("install: custom lk ({} bytes) does not fit {} ({size} bytes)", bytes.len(), path.display()));
+            }
+            Err(e) => {
+                let _ = kmsg(&format!("install: the size of {} is not known: {e:#}", path.display()));
+            }
+        }
+    }
+    if !wrote {
+        let _ = kmsg(&format!("install: no lk partition took the custom lk (looked for lk and {slotted})"));
+    }
+    wrote
+}
+
+/// Clear every `seccfg` partition after the package's own bootloader has
+/// been written: the stock bootloader reads the phone's lock state from it,
+/// and what it held was set up for the modified one.
+fn clear_seccfg() {
+    let dir = Path::new(skyward_block::BY_NAME);
+    let Ok(entries) = fs::read_dir(dir) else {
+        let _ = kmsg(&format!("install: {} could not be read to clear seccfg", dir.display()));
+        return;
+    };
+    let mut found = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != "seccfg" && !name.starts_with("seccfg_") {
+            continue;
+        }
+        found = true;
+        let path = entry.path();
+        match skyward_block::erase::discard(&path) {
+            Ok(()) => {
+                let _ = kmsg(&format!("install: seccfg partition {} is cleared", path.display()));
+            }
+            Err(e) => {
+                let _ = kmsg(&format!("install: seccfg partition {} was NOT cleared: {e:#}", path.display()));
+            }
+        }
+    }
+    if !found {
+        let _ = kmsg("install: no seccfg partition found to clear");
+    }
+}
+
+/// Read every bootloader partition and point its `/dev/block/by-name` name
+/// at a loop device over a file in `/tmp` instead, so that update_engine,
+/// which resolves partitions through that directory, writes the stock
+/// bootloader into the temporary file and never into the phone. This
+/// phone's bootloader was modified to start this recovery and the system
+/// it runs; the stock one does not start the phone. The bytes are kept in
+/// memory too, and put back if anything still reached the partition.
+fn keep_lk() -> Vec<KeptLk> {
+    let mut kept = Vec::new();
+    for path in lk_partitions() {
+        match hold_lk(&path) {
+            Ok(held) => {
+                if let Some(d) = &held.diverted {
+                    let _ = kmsg(&format!(
+                        "install: {} ({} bytes) is written to {} instead; the partition itself is left alone",
+                        path.display(),
+                        held.bytes.len(),
+                        d.device.display()
+                    ));
+                } else {
+                    let _ = kmsg(&format!("install: {} ({} bytes) kept in memory; its name could not be diverted", path.display(), held.bytes.len()));
+                }
+                kept.push(held);
+            }
+            Err(e) => {
+                let _ = kmsg(&format!("install: {} was not kept: {e:#}", path.display()));
+            }
+        }
+    }
+    if kept.is_empty() {
+        let _ = kmsg("install: no bootloader partition found to keep");
+    }
+    kept
+}
+
+fn hold_lk(path: &Path) -> Result<KeptLk> {
+    let size = skyward_block::size_bytes(path).with_context(|| format!("size of {}", path.display()))?;
+    let bytes = read_partition(path, size)?;
+    let mut held = KeptLk { path: path.to_path_buf(), bytes, diverted: None };
+    held.diverted = match divert_lk(path, size) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            let _ = kmsg(&format!("install: {} was not diverted: {e:#}; it will be put back if written", path.display()));
+            None
+        }
+    };
+    Ok(held)
+}
+
+fn divert_lk(path: &Path, size: u64) -> Result<Diverted> {
+    let name = path.file_name().context("bootloader partition without a name")?.to_string_lossy().into_owned();
+    let backing = PathBuf::from(format!("/tmp/skyward-lk-{name}.img"));
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&backing).with_context(|| format!("make {}", backing.display()))?;
+    let setup = (|| -> Result<PathBuf> {
+        file.set_len(size).with_context(|| format!("size {}", backing.display()))?;
+        skyward_block::loopdev::attach_rw(&backing, size)
+    })();
+    let device = match setup {
+        Ok(device) => device,
+        Err(e) => {
+            let _ = fs::remove_file(&backing);
+            return Err(e);
+        }
+    };
+    // Rename the symlink itself, not what it points at, and give its name
+    // to the loop device.
+    let saved = path.with_file_name(format!(".{name}.skyward-saved"));
+    let _ = fs::remove_file(&saved);
+    let swapped = fs::rename(path, &saved).with_context(|| format!("move {} aside", path.display())).and_then(|()| {
+        symlink(&device, path).with_context(|| format!("point {} at {}", path.display(), device.display()))?;
+        Ok(())
+    });
+    if let Err(e) = swapped {
+        let _ = fs::rename(&saved, path);
+        let _ = skyward_block::loopdev::detach(&device);
+        let _ = fs::remove_file(&backing);
+        return Err(e);
+    }
+    Ok(Diverted { saved, device, backing })
+}
+
+fn restore_lk(kept: &[KeptLk]) {
+    for held in kept {
+        if let Some(d) = &held.diverted {
+            let put_back = fs::remove_file(&held.path)
+                .with_context(|| format!("remove the stand-in at {}", held.path.display()))
+                .and_then(|()| fs::rename(&d.saved, &held.path).with_context(|| format!("give {} its name back", held.path.display())));
+            match put_back {
+                Ok(()) => {}
+                Err(e) => {
+                    let _ = kmsg(&format!("install: {} was NOT renamed back: {e:#}", held.path.display()));
+                }
+            }
+            if let Err(e) = skyward_block::loopdev::detach(&d.device) {
+                let _ = kmsg(&format!("install: {}: {e:#}", d.device.display()));
+            }
+            let _ = fs::remove_file(&d.backing);
+        }
+        // Whatever was written, the partition is now named again: check it
+        // is what it was before the update and write that back if not.
+        let same = read_partition(&held.path, held.bytes.len() as u64).map(|now| now == held.bytes);
+        match same {
+            Ok(true) => {
+                if held.diverted.is_some() {
+                    let _ = kmsg(&format!("install: {} is as it was; the engine never wrote it", held.path.display()));
+                }
+            }
+            Ok(false) => match write_partition(&held.path, &held.bytes) {
+                Ok(()) => {
+                    let _ = kmsg(&format!("install: {} was written; put back as it was", held.path.display()));
+                }
+                Err(e) => {
+                    let _ = kmsg(&format!("install: {} was written and NOT put back: {e:#}", held.path.display()));
+                }
+            },
+            Err(e) => {
+                let _ = kmsg(&format!("install: {} could not be read back: {e:#}", held.path.display()));
+            }
+        }
+    }
+}
+
+fn read_partition(path: &Path, size: u64) -> Result<Vec<u8>> {
+    let mut bytes = vec![0u8; size as usize];
+    File::open(path)
+        .with_context(|| format!("open {}", path.display()))?
+        .read_exact_at(&mut bytes, 0)
+        .with_context(|| format!("read {}", path.display()))?;
+    Ok(bytes)
+}
+
+fn write_partition(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    // A block partition the engine has just written can be left read-only;
+    // let it be written, as writing this recovery back does.
+    const BLKROSET: u64 = 0x125d;
+    let file = OpenOptions::new().read(true).write(true).open(path).with_context(|| format!("open {}", path.display()))?;
+    if file.metadata().with_context(|| format!("stat {}", path.display()))?.file_type().is_block_device() {
+        let mut writable: libc::c_int = 0;
+        if unsafe { libc::ioctl(file.as_raw_fd(), BLKROSET as _, &mut writable) } != 0 {
+            return Err(std::io::Error::last_os_error()).with_context(|| format!("let {} be written", path.display()));
+        }
+    }
+    file.write_all_at(bytes, 0).with_context(|| format!("write {}", path.display()))?;
+    file.sync_all().with_context(|| format!("sync {}", path.display()))
+}
+
+/// What vivo's recovery sets before the engine runs when the package says
+/// it will erase all user data, as this package does in `wipe-data=true`:
+/// on a phone with Virtual A/B the engine then writes the new system over
+/// the partitions themselves instead of into a copy on /data. The wipe
+/// command the engine leaves in misc is cleared after it, so user data
+/// stays; writing over the partitions themselves is safe because the
+/// update is the same build and nothing in the old system is read after
+/// the reboot.
+const VAB_WIPE_PROP: &str = "vota.virtual_ab.update_with_wipe";
+
+fn vab_write_over(update: &Update) {
+    if !update.wipes_data() {
+        return;
+    }
+    if !matches!(prop("ro.virtual_ab.enabled").as_deref(), Some("1" | "true")) {
+        return;
+    }
+    match skyward_sys::set_prop(VAB_WIPE_PROP, "true") {
+        Ok(()) => {
+            let _ = kmsg(&format!("install: {VAB_WIPE_PROP}=true, writing over the partitions themselves"));
+        }
+        Err(e) => {
+            let _ = kmsg(&format!("install: {VAB_WIPE_PROP} was not set to true: {e:#}"));
+        }
+    }
+}
+
+/// vivo's packages say `wipe-data=true` when the system they carry wants
+/// all user data erased, and their recovery then has the engine write the
+/// new system over the partitions themselves and leaves a `--wipe_data`
+/// command in misc for the recovery to carry out on the next start. This
+/// port keeps user data instead: the engine ran the usual Virtual A/B way,
+/// with its new blocks in a snapshot on /data, and that snapshot has to
+/// survive the reboot for the slot to start with the data. Clear the wipe
+/// command before the phone starts again, after the engine has written it.
+fn keep_data_over_wipe(update: &Update) {
+    if !update.wipes_data() || update.wipes() {
+        return;
+    }
+    let misc = skyward_sys::bcb::misc();
+    if let Ok(held) = skyward_sys::bcb::read(&misc)
+        && (!held.command.is_empty() || !held.args.is_empty())
+    {
+        let _ = kmsg(&format!("install: misc asked for {:?} {:?}", held.command, held.args));
+    }
+    match skyward_sys::bcb::clear(&misc) {
+        Ok(()) => {
+            let _ = kmsg("install: the wipe of user data the package asked for is cleared, user data stays");
+        }
+        Err(e) => {
+            let _ = kmsg(&format!("install: the wipe request in misc was not cleared: {e:#}"));
+        }
+    }
 }
 
 /// This recovery, held before an install writes, when the screen asked to
@@ -621,9 +1071,15 @@ fn hold(ctx: &Context, current: Slot) -> Result<Option<Kept>> {
     if !ctx.options.keep {
         return Ok(None);
     }
-    let kept = Kept::hold(Path::new(skyward_block::BY_NAME), current).context("hold this recovery from its partition")?;
-    if kept.is_none() {
-        let _ = kmsg("install: the recovery partition does not hold Skyward, so there is none to keep");
+    let partition = ctx.options.recovery_partition.as_deref().unwrap_or("recovery");
+    let kept = Kept::hold_in(Path::new(skyward_block::BY_NAME), partition, current).context("hold this recovery from its partition")?;
+    match &kept {
+        Some(_) => {
+            let _ = kmsg(&format!("install: Skyward is kept from {partition} of slot {current:?} to write back after the update"));
+        }
+        None => {
+            let _ = kmsg(&format!("install: the {partition} partition does not hold Skyward, so there is none to keep"));
+        }
     }
     Ok(kept)
 }
@@ -633,10 +1089,28 @@ fn hold(ctx: &Context, current: Slot) -> Result<Option<Kept>> {
 /// screen how far it is and then how it went.
 fn reflash(ctx: &Context, kept: &Kept, next: Result<Slot>) {
     let slots = match next.and_then(|next| kept.wanted(next)) {
-        Ok(slots) if slots.is_empty() => return,
+        Ok(slots) if slots.is_empty() => {
+            let _ = kmsg("install: no slot needs Skyward written back");
+            return;
+        }
         Ok(slots) => slots,
-        Err(e) => return ctx.send(Event::Reflashed(Reflash::Failed(format!("{e:#}")))),
+        Err(e) => {
+            let _ = kmsg(&format!("install: which slots need Skyward back is not known: {e:#}"));
+            return ctx.send(Event::Reflashed(Reflash::Failed(format!("{e:#}"))));
+        }
     };
+    if kept.partition() != "recovery" {
+        // The update has just written its own vendor_boot into the slot; a
+        // package across Android versions brings parts Skyward's own image
+        // does not fit. Lay Skyward's ramdisk into the new image instead of
+        // writing the old one back.
+        let written = inject_skyward(kept, &slots, ctx.options.strip_probe);
+        let _ = kmsg(&format!("install: Skyward laid into {} of {slots:?}: {written:?}", kept.partition()));
+        return ctx.send(Event::Reflashed(match written {
+            Ok(()) => Reflash::Written(slots),
+            Err(e) => Reflash::Failed(format!("{e:#}")),
+        }));
+    }
     let mut told: Option<Instant> = None;
     let written = kept.write(&slots, &mut |done, total| {
         if done == total || told.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) {
@@ -651,12 +1125,39 @@ fn reflash(ctx: &Context, kept: &Kept, next: Result<Slot>) {
     }));
 }
 
-fn remount_metadata() -> Result<()> {
+/// Lay Skyward's ramdisk into the `vendor_boot` just written into each of
+/// `slots`, reading each back.
+fn inject_skyward(kept: &Kept, slots: &[Slot], remove_probe: bool) -> Result<()> {
+    let dir = Path::new(skyward_block::BY_NAME);
+    for &slot in slots {
+        let path = image::device(dir, kept.partition(), slot);
+        let size = skyward_block::size_bytes(&path).with_context(|| format!("size of {}", path.display()))?;
+        let stock = read_partition(&path, size)?;
+        let injected = crate::inject::into_vendor_boot(kept.image(), &stock, size as usize, remove_probe).with_context(|| format!("inject Skyward into {}", path.display()))?;
+        write_partition(&path, &injected).with_context(|| format!("write {}", path.display()))?;
+        let back = read_partition(&path, injected.len() as u64)?;
+        ensure!(back == injected, "{} does not read back as injected", path.display());
+        let _ = kmsg(&format!("install: Skyward laid into {} ({} bytes) and reads back the same", path.display(), injected.len()));
+    }
+    Ok(())
+}
+
+fn writable_metadata() -> Result<()> {
     let metadata = Path::new(METADATA);
     if !skyward_block::mount::is_mount_point(metadata)? {
         skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), metadata)?;
     }
-    Ok(())
+    skyward_block::mount::remount_writable(metadata, true)
+}
+
+fn remount_metadata() -> Result<()> {
+    let metadata = Path::new(METADATA);
+    if skyward_block::mount::is_mount_point(metadata)? {
+        skyward_block::mount::remount_writable(metadata, false)
+    } else {
+        skyward_block::mount::mount_ro(&Path::new(skyward_block::BY_NAME).join("metadata"), metadata)?;
+        Ok(())
+    }
 }
 
 /// The phone, and the system on it as its mounted partitions tell.
@@ -670,10 +1171,188 @@ fn phone(slot: Slot) -> Result<Phone> {
         _ => None,
     };
     Ok(Phone {
-        device: prop("ro.product.device").context("ro.product.device is unset")?,
-        serial: prop("ro.serialno").unwrap_or_default(),
+        // Android's property service builds ro.product.device from the
+        // partition-specific names as the system starts; a recovery sees
+        // only what the build.prop files hold, and vivo keeps the name in
+        // ro.product.system.device and its siblings instead.
+        device: [
+            "ro.product.device",
+            "ro.product.system.device",
+            "ro.product.vendor.device",
+            "ro.product.odm.device",
+            "ro.product.product.device",
+            "ro.product.mod_device",
+            "ro.product.name",
+        ]
+        .iter()
+        .find_map(|name| props.get(*name).filter(|value| !value.is_empty()).cloned())
+        .context("the installed system says no product device")?,
+        serial: prop("ro.serialno").or_else(|| props.get("ro.serialno").cloned()).unwrap_or_default(),
         installed,
     })
+}
+
+/// What the phone says it is, for choosing the OEM and VGC packages a full
+/// package carries when it holds more than one: the running system's
+/// properties first, then the oem and vgc partitions' own property files,
+/// then the installed system's build.prop files. What none of them tells is
+/// left out, and the configuration's names remain the fallback.
+fn identity(slot: Slot) -> package::Identity {
+    let installed = skyward_info::installed_props(slot).unwrap_or_default();
+    let mut oem = oem_props(slot);
+    // On PD2314 the phone's OEM properties are on the cust partition,
+    // which the recovery mounts at /mnt/cust; other vivo phones keep them
+    // on an oem partition of their own.
+    for path in ["/oem/oem.prop", "/cust/oem.prop", "/mnt/cust/oem.prop"] {
+        oem.extend(prop_file(path));
+    }
+    let mut vgc = prop_file("/vgc/vgc.prop");
+    vgc.extend(prop_file("/vendor/vgc/vgc.prop"));
+    let read = |names: &[&str]| -> Option<String> {
+        names.iter().find_map(|name| {
+            prop(name)
+                .filter(|value| !value.is_empty())
+                .or_else(|| oem.get(*name).cloned().filter(|value| !value.is_empty()))
+                .or_else(|| vgc.get(*name).cloned().filter(|value| !value.is_empty()))
+                .or_else(|| installed.get(*name).cloned().filter(|value| !value.is_empty()))
+        })
+    };
+    package::Identity {
+        oem: read(&["ro.vivo.oem.name"]),
+        model: read(&["ro.product.model", "ro.vivo.product.model", "ro.product.model.bbk"]),
+        op_entry: read(&["ro.vivo.op.entry"]),
+        comercial: read(&["ro.product.customize.comercial"]),
+        region: read(&["ro.product.country.region"]),
+        region_version: read(&["ro.vivo.system.region.version"]),
+        dyn_type: read(&["ro.vivo.dyn.type"]),
+        hardware: read(&["ro.hardware.bbk", "ro.hardware"]),
+        vgc_cust: read(&["ro.vgc.cust.name"]),
+        vgc_device: read(&["ro.vgc.device.name"]),
+    }
+}
+
+/// A property file the phone's oem or vgc partition keeps; empty where it
+/// is not mounted or not readable.
+fn prop_file(path: &str) -> HashMap<String, String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|text| {
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The properties the oem partition of `slot` carries, read from super
+/// without mounting it: the recovery leaves oem out of its own mounts, and
+/// the package it installs is chosen by what that partition says the phone
+/// is.
+fn oem_props(slot: Slot) -> HashMap<String, String> {
+    let super_dev = Path::new(skyward_block::BY_NAME).join("super");
+    let metadata = match skyward_lp::read(&super_dev, slot.number()) {
+        Ok(metadata) => metadata,
+        Err(e) => {
+            let _ = kmsg(&format!("install: the super metadata for oem.prop: {e:#}"));
+            return HashMap::new();
+        }
+    };
+    let name = format!("oem{}", slot.suffix());
+    let Some(partition) = metadata.partitions.iter().find(|partition| partition.name == name) else {
+        return HashMap::new();
+    };
+    let extents = partition.extents.clone();
+    let size = extents.iter().map(|extent| extent.sectors() * skyward_lp::SECTOR_SIZE).sum();
+    let mut files = Vec::with_capacity(metadata.block_devices.len());
+    for (index, device) in metadata.block_devices.iter().enumerate() {
+        let path = if index == 0 { super_dev.clone() } else { Path::new(skyward_block::BY_NAME).join(&device.partition_name) };
+        match File::open(&path) {
+            Ok(file) => files.push(file),
+            Err(e) => {
+                let _ = kmsg(&format!("install: {} for oem.prop: {e:#}", path.display()));
+                return HashMap::new();
+            }
+        }
+    }
+    let partition = LogicalPartition { files, extents, size };
+    let filesystem = match Filesystem::open(Arc::new(partition)) {
+        Ok(filesystem) => filesystem,
+        Err(e) => {
+            let _ = kmsg(&format!("install: the oem partition for oem.prop: {e:#}"));
+            return HashMap::new();
+        }
+    };
+    let inode = match filesystem.lookup_path("oem.prop") {
+        Ok(inode) => inode,
+        Err(_) => match filesystem.lookup_path("etc/oem.prop") {
+            Ok(inode) => inode,
+            Err(_) => return HashMap::new(),
+        },
+    };
+    // A property file is small; anything larger is not one.
+    if inode.size > 1 << 20 {
+        return HashMap::new();
+    }
+    let mut data = vec![0u8; inode.size as usize];
+    if let Err(e) = filesystem.read_file(&inode, 0, &mut data) {
+        let _ = kmsg(&format!("install: oem.prop: {e:#}"));
+        return HashMap::new();
+    }
+    let text = match String::from_utf8(data) {
+        Ok(text) => text,
+        Err(e) => {
+            let _ = kmsg(&format!("install: oem.prop is not text: {e:#}"));
+            return HashMap::new();
+        }
+    };
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
+        .collect()
+}
+
+/// A logical partition's bytes as its extents in super lay them out.
+struct LogicalPartition {
+    files: Vec<File>,
+    extents: Vec<skyward_lp::Extent>,
+    size: u64,
+}
+
+impl BlockRead for LogicalPartition {
+    fn read_at(&self, mut offset: u64, buf: &mut [u8]) -> fs_core::Result<()> {
+        let mut done = 0;
+        let mut logical = 0;
+        for extent in &self.extents {
+            let length = extent.sectors() * skyward_lp::SECTOR_SIZE;
+            if done == buf.len() {
+                break;
+            }
+            if offset < logical + length {
+                let within = offset.saturating_sub(logical);
+                let count = ((length - within) as usize).min(buf.len() - done);
+                match extent {
+                    skyward_lp::Extent::Zero { .. } => buf[done..done + count].fill(0),
+                    skyward_lp::Extent::Linear { device, sector, .. } => {
+                        let file = self.files.get(*device).ok_or_else(|| {
+                            fs_core::Error::Io(io::Error::new(io::ErrorKind::InvalidData, format!("an extent names block device {device}")))
+                        })?;
+                        file.read_exact_at(&mut buf[done..done + count], sector * skyward_lp::SECTOR_SIZE + within).map_err(fs_core::Error::Io)?;
+                    }
+                }
+                done += count;
+                // The next extent starts where this one ended.
+                offset = logical + length;
+            }
+            logical += length;
+        }
+        buf[done..].fill(0);
+        Ok(())
+    }
+
+    fn size_bytes(&self) -> u64 {
+        self.size
+    }
 }
 
 /// Why there is too little charge to install, if there is.
@@ -687,6 +1366,18 @@ enum Line {
     Log(Log),
 }
 
+/// The packages written out beside update_engine's main payload, removed
+/// however the update ends.
+struct Extras(Vec<String>);
+
+impl Drop for Extras {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Run update_engine on the package, telling the screen how far it is,
 /// and give its exit code.
 fn apply<S>(ctx: &Context, mount: &Mount<S>, update: &Update) -> Result<i32> {
@@ -694,11 +1385,19 @@ fn apply<S>(ctx: &Context, mount: &Mount<S>, update: &Update) -> Result<i32> {
     // payload it has read, followed from before it starts so that none of
     // its reads is missed.
     mount.follow(update.payload_offset, update.payload_size);
+    // update_engine reads every payload from a file of its own, so the
+    // packages beside the main one are written out before it starts.
+    let extras = Extras(extra_files(update)?);
+    let mut sources = Vec::with_capacity(1 + extras.0.len());
+    sources.push(ota::Source { path: fuse::PACKAGE, offset: update.payload_offset, size: update.payload_size, properties: &update.properties });
+    for (path, extra) in extras.0.iter().zip(&update.extras) {
+        sources.push(ota::Source { path: path.as_str(), offset: extra.payload_offset, size: extra.payload_size, properties: &extra.properties });
+    }
     let (status_read, status_write) = pipe()?;
     let status_fd = status_write.as_raw_fd();
     let mut command = std::process::Command::new(ota::PROGRAM);
     command
-        .args(ota::arguments(fuse::PACKAGE, update, status_fd))
+        .args(ota::arguments(&sources, status_fd))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -711,10 +1410,12 @@ fn apply<S>(ctx: &Context, mount: &Mount<S>, update: &Update) -> Result<i32> {
             Ok(())
         });
     }
+    // Open the log before the child starts: once it runs, the extras must
+    // stay until it has ended, and no fallible step may remove them early.
+    let mut log = File::create(ENGINE_LOG).with_context(|| format!("create {ENGINE_LOG}"))?;
     let mut child = command.spawn().with_context(|| format!("start {}", ota::PROGRAM))?;
     drop(status_write);
     let stderr = child.stderr.take().expect("stderr is piped");
-    let mut log = File::create(ENGINE_LOG).with_context(|| format!("create {ENGINE_LOG}"))?;
 
     let (tx, rx) = mpsc::channel();
     let status_tx = tx.clone();
@@ -730,6 +1431,12 @@ fn apply<S>(ctx: &Context, mount: &Mount<S>, update: &Update) -> Result<i32> {
         lines(stderr, |line| {
             if let Some(l) = ota::log(line) {
                 let _ = tx.send(Line::Log(l));
+            }
+            // The engine's whole log is kept in ENGINE_LOG; the kernel log
+            // keeps only what went wrong, so an install's own lines are not
+            // pushed out of it.
+            if line.contains("[ERROR") || line.contains("powerwash") || line.contains("Scheduling a powerwash") {
+                let _ = kmsg(&format!("install: engine: {line}"));
             }
             writeln!(log, "{line}")
         })
@@ -773,6 +1480,23 @@ fn apply<S>(ctx: &Context, mount: &Mount<S>, update: &Update) -> Result<i32> {
         (Some(code), None) => Ok(code),
         (None, None) => bail!("update_engine was ended by {ended}"),
     }
+}
+
+/// Write the packages beside the main payload where update_engine can open
+/// them, as files of their own in the recovery's temporary folder.
+fn extra_files(update: &Update) -> Result<Vec<String>> {
+    let mut paths = Vec::with_capacity(update.extras.len());
+    for (index, extra) in update.extras.iter().enumerate() {
+        let path = format!("/tmp/skyward-extra-{index}.zip");
+        if let Err(e) = fs::write(&path, &extra.zip) {
+            for written in &paths {
+                let _ = fs::remove_file(written);
+            }
+            return Err(e).with_context(|| format!("write {path} for {}", extra.name));
+        }
+        paths.push(path);
+    }
+    Ok(paths)
 }
 
 /// Hand each line of `from` to `each` without its line ending, until the
@@ -966,7 +1690,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
         }
     }
     let slot = skyward_vab::current_slot()?.context("not an A/B phone")?;
-    extract_script()?;
+    extract_script(fuse::PACKAGE)?;
     shell_at_sbin()?;
     let kept = hold(ctx, slot)?;
     installed_boot_set()?;
@@ -981,7 +1705,7 @@ fn run_script(ctx: &mut Context, size: u64) -> Result<Done> {
         }
     };
     let mounted = skyward_block::mount::mount_ids()?;
-    let ran = run_binary(ctx);
+    let ran = run_binary(ctx, fuse::PACKAGE);
     if let Err(e) = clean_up(&mounted, &mapped) {
         let _ = kmsg(&format!("install: not all the script left behind was taken away: {e:#}"));
     }
@@ -1015,8 +1739,8 @@ fn verify_signature(ctx: &Context, size: u64) -> Result<Verdict> {
 }
 
 /// Put the zip's install script where it runs from, for anyone to run.
-fn extract_script() -> Result<()> {
-    let zip = File::open(fuse::PACKAGE).context("open the package")?;
+fn extract_script(package: &str) -> Result<()> {
+    let zip = File::open(package).with_context(|| format!("open {package}"))?;
     let mut zip = zip::ZipArchive::new(BufReader::new(zip)).context("read the zip directory")?;
     let mut script = zip.by_name(package::UPDATE_BINARY).context("open the install script")?;
     match fs::remove_file(BINARY) {
@@ -1061,17 +1785,84 @@ impl Drop for Group {
     }
 }
 
+/// Run the install script of the dynamic app image package, which writes
+/// files in the data partition, and give how it ended.
+/// What vivo's recovery puts in place before the dynamic app image's
+/// script runs: its folder, and the image file itself, holding one byte
+/// where there is none yet. The script's resizer opens the file and fails
+/// without it.
+fn prepare_dyn(folder: &str) {
+    use std::ffi::CString;
+    for path in ["/data/vivo-common", folder] {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                let _ = kmsg(&format!("install: {path} was not made for the dynamic app image: {e:#}"));
+                return;
+            }
+        }
+        if let Ok(c) = CString::new(path) {
+            unsafe {
+                libc::chmod(c.as_ptr(), 0o777);
+                libc::chown(c.as_ptr(), 1000, 1000);
+            }
+        }
+    }
+    let image = format!("{folder}/system_dyn.img");
+    if !Path::new(&image).exists() {
+        match fs::write(&image, b"1") {
+            Ok(()) => {
+                let _ = kmsg(&format!("install: {image} was made for the dynamic app image"));
+            }
+            Err(e) => {
+                let _ = kmsg(&format!("install: {image} was not made: {e:#}"));
+                return;
+            }
+        }
+    }
+    let label = b"u:object_r:vivo_dyn_file:s0\0";
+    if let Ok(c) = CString::new(image.as_str())
+        && unsafe { libc::lsetxattr(c.as_ptr(), c"security.selinux".as_ptr(), label.as_ptr().cast(), label.len(), 0) } != 0
+    {
+        let _ = kmsg(&format!("install: the label of {image} was not set: {}", std::io::Error::last_os_error()));
+    }
+}
+
+fn run_dyn(ctx: &Context, dynamic: &package::Dyn) -> Result<i32> {
+    if !skyward_block::mount::is_mount_point(Path::new(DATA))? {
+        bail!("the data partition is not open for the dynamic app image");
+    }
+    let before = skyward_block::mount::mount_ids()?;
+    let path = "/tmp/skyward-dyn.zip";
+    fs::write(path, &dynamic.zip).with_context(|| format!("write {path}"))?;
+    let folder = "/data/vivo-common/dyn";
+    prepare_dyn(folder);
+    let outcome = (|| -> Result<i32> {
+        extract_script(path)?;
+        shell_at_sbin()?;
+        let (code, _) = run_binary(ctx, path)?;
+        Ok(code)
+    })();
+    if let Err(e) = clean_up(&before, &SlotMaps::default()) {
+        let _ = kmsg(&format!("install: what the dynamic package left behind: {e:#}"));
+    }
+    let _ = fs::remove_file(path);
+    let _ = kmsg(&format!("install: the dynamic app image {} ended: {outcome:?}", dynamic.name));
+    outcome
+}
+
 /// Run the install script: show what it prints and how far it says it is,
 /// keep all it asks for and writes in the log, and give how it ended and
 /// whether it asked for the cache partition to be erased after. What it
 /// leaves running is ended with it.
-fn run_binary(ctx: &Context) -> Result<(i32, bool)> {
+fn run_binary(ctx: &Context, package: &str) -> Result<(i32, bool)> {
     let mut log = File::create(SCRIPT_LOG).with_context(|| format!("create {SCRIPT_LOG}"))?;
     let (requests_read, requests_write) = pipe()?;
     let (output_read, output_write) = pipe()?;
     let fd = requests_write.as_raw_fd();
     let mut command = std::process::Command::new(BINARY);
-    command.args([API_VERSION, &fd.to_string(), fuse::PACKAGE]);
+    command.args([API_VERSION, &fd.to_string(), package]);
     // A script started again after a restart cut it off is told so, as
     // Android's own recovery tells it, to pick up where it was.
     if ctx.origin == (Origin::Asked { retry: true }) {
@@ -1134,6 +1925,7 @@ fn run_binary(ctx: &Context) -> Result<(i32, bool)> {
             Ok(Said::Request(Request::Print(text))) if text.is_empty() => {}
             Ok(Said::Request(Request::Print(text))) => {
                 writeln!(log, "{text}").context("write the log")?;
+                let _ = kmsg(&format!("install: script: {text}"));
                 ctx.send(Event::Print(text));
             }
             Ok(Said::Request(Request::WipeCache)) => {
@@ -1143,8 +1935,14 @@ fn run_binary(ctx: &Context) -> Result<(i32, bool)> {
             Ok(Said::Request(Request::Log(text))) => writeln!(log, "{text}").context("write the log")?,
             Ok(Said::Request(Request::Other(what))) => writeln!(log, "[asked for {what}]").context("write the log")?,
             Ok(Said::Request(moving)) => bar.hear(&moving, started.elapsed()),
-            Ok(Said::Unknown(line)) => writeln!(log, "[unknown request] {line}").context("write the log")?,
-            Ok(Said::Output(line)) => writeln!(log, "{line}").context("write the log")?,
+            Ok(Said::Unknown(line)) => {
+                writeln!(log, "[unknown request] {line}").context("write the log")?;
+                let _ = kmsg(&format!("install: script: {line}"));
+            }
+            Ok(Said::Output(line)) => {
+                writeln!(log, "{line}").context("write the log")?;
+                let _ = kmsg(&format!("install: script: {line}"));
+            }
             Err(RecvTimeoutError::Timeout) => {}
             // Every output has closed: the script, and all it ran, are done.
             Err(RecvTimeoutError::Disconnected) => break,

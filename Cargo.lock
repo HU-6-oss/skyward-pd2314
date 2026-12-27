@@ -2607,6 +2607,8 @@ dependencies = [
  "p256",
  "polyfuse-kernel",
  "rsa",
+ "rust-fs-core",
+ "rust-fs-erofs",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "skyward-block",

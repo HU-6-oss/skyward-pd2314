@@ -293,6 +293,8 @@ pub enum Action {
     Pattern,
     /// Start receiving a package over USB.
     Sideload,
+    /// Pick the custom bootloader image to write when "flash lk" is on.
+    ChooseLk,
     /// Send the image to one of the partitions it fits.
     FlashPartition(usize),
     /// Send the image to these slots.

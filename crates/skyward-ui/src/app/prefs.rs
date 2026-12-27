@@ -30,6 +30,14 @@ pub enum Switch {
     /// Write Skyward back into the recovery partitions an install writes
     /// over.
     KeepRecovery,
+    /// Write the package's bootloader (`lk`) instead of leaving the
+    /// modified one alone.
+    FlashLk,
+    /// Clear the `seccfg` partition after a successful update.
+    ClearSeccfg,
+    /// Leave vivo's `vr.ko` probe module out when Skyward is laid into a
+    /// newly installed vendor_boot.
+    StripProbe,
     Wlan,
     /// Show the password typed rather than a dot for each character.
     ShowPassword,
