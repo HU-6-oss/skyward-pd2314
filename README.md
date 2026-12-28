@@ -63,15 +63,17 @@ Skyward only writes the other slot, so after an upgrade the old slot still holds
 
 ## Building
 
-Needs the Rust version named in `rust-toolchain.toml` with the `aarch64-linux-android` target, Android NDK r29 and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk). Build the phone program first, then pack the image from the stock `vendor_boot` and drop the `vr.ko` probe with the scripts under `tools/pd2314/`:
+Needs the Rust version named in `rust-toolchain.toml` with the `aarch64-linux-android` target, Android NDK r29, [cargo-ndk](https://github.com/bbqsrc/cargo-ndk), Python 3 with `pip install zstandard`, and an `lz4` command-line tool (Ubuntu/Debian `apt install lz4`, macOS `brew install lz4`, MSYS2 `pacman -S lz4`). Build the phone programs first (including the static `system-init`), then pack the image from the stock `vendor_boot` and drop the `vr.ko` probe with the scripts under `tools/pd2314/`:
 
 ```sh
 cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
+RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 python tools/pd2314/pack_pd2314.py --stock /path/to/vendor_boot_stock.img --usb --out out/stage.img
 python tools/pd2314/strip_probe.py out/stage.img out/skyward-pd2314.img
 ```
 
-For the flags, flashing steps and porting notes see [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md).
+`--stock` is the stock `vendor_boot.img` (taken from the matching vivo full package or firmware package; no images ship in this repository). For the flags, flashing steps and porting notes see [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md).
 
 ## License
 

@@ -61,9 +61,12 @@
 ```bash
 # 1. 编译手机端程序（需要 NDK r29 与 cargo-ndk）
 cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
+RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 
-# 2. 打包。--stock 用手机原厂 vendor_boot；其余路径都有默认值
-#    （target/ 下的产物、resources/fonts、devices/pd2314.toml、pack crate 的 rc）
+# 2. 打包。需要 Python 3 + zstandard（pip install zstandard）和 lz4 命令行工具；
+#    --stock 用手机原厂 vendor_boot（从对应版本的 vivo 全量包/线刷包里取，仓库不提供），
+#    其余路径都有默认值（target/ 下的产物、resources/fonts、devices/pd2314.toml、pack crate 的 rc）
 python tools/pd2314/pack_pd2314.py --stock /path/to/vendor_boot_stock.img --usb --out out/stage.img
 # 去掉 vivo 的 vr.ko 探针（它由 initramfs 提前加载，rmmod 不掉）
 python tools/pd2314/strip_probe.py out/stage.img out/skyward-pd2314.img

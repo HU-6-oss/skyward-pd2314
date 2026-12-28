@@ -11,7 +11,10 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import zstandard  # noqa: E402
+try:
+    import zstandard  # noqa: E402
+except ImportError:
+    raise SystemExit('python module zstandard is missing; run: pip install zstandard')
 import ramdisk as rd  # noqa: E402
 import vendor_boot as vb  # noqa: E402
 
@@ -63,6 +66,7 @@ def main():
     print(f'zstd: {len(comp):,} B')
 
     image = vb.footed(img.build(comp), 'vendor_boot', size)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     open(out_path, 'wb').write(image)
     print(f'产物: {out_path}  {len(image):,} B')
 

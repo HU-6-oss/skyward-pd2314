@@ -63,15 +63,17 @@ Skyward 只写另一槽，升级后旧槽仍是旧版本且会被 bootloader 标
 
 ## 构建
 
-需要 `rust-toolchain.toml` 指定版本的 Rust 与 `aarch64-linux-android` 目标、Android NDK r29 和 [cargo-ndk](https://github.com/bbqsrc/cargo-ndk)。先编译手机端程序，再用 `tools/pd2314/` 的脚本从原厂 `vendor_boot` 打包并去掉 `vr.ko` 探针：
+需要 `rust-toolchain.toml` 指定版本的 Rust 与 `aarch64-linux-android` 目标、Android NDK r29、[cargo-ndk](https://github.com/bbqsrc/cargo-ndk)，以及 Python 3（`pip install zstandard`）和 `lz4` 命令行工具（Ubuntu/Debian `apt install lz4`、macOS `brew install lz4`、MSYS2 `pacman -S lz4`）。先编译手机端程序（含双系统启动用的静态 `system-init`），再用 `tools/pd2314/` 的脚本从原厂 `vendor_boot` 打包并去掉 `vr.ko` 探针：
 
 ```sh
 cargo ndk -t arm64-v8a --platform 30 build --release -p skyward
+RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo ndk -t arm64-v8a --platform 30 build --release -p skyward-system-init --target-dir target/system-init
 python tools/pd2314/pack_pd2314.py --stock /path/to/vendor_boot_stock.img --usb --out out/stage.img
 python tools/pd2314/strip_probe.py out/stage.img out/skyward-pd2314.img
 ```
 
-参数含义、刷入步骤与移植细节见 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
+`--stock` 填原厂 `vendor_boot.img`（从对应版本的 vivo 全量包或线刷包里取，本仓库不提供镜像）。参数含义、刷入步骤与移植细节见 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
 
 ## 许可证
 

@@ -54,7 +54,10 @@ BUILD_VERSION = (b"ro.build.version.release", b"ro.build.version.security_patch"
 
 def lz4(compress, data):
     args = ["lz4", "-l", "-12", "--favor-decSpeed", "-c"] if compress else ["lz4", "-d", "-c"]
-    p = subprocess.run(args, input=data, stdout=subprocess.PIPE)
+    try:
+        p = subprocess.run(args, input=data, stdout=subprocess.PIPE)
+    except FileNotFoundError:
+        raise SystemExit("lz4 command not found; install lz4 (apt install lz4 / brew install lz4 / pacman -S lz4)")
     if p.returncode != 0:
         raise SystemExit(f"lz4 failed: {p.returncode}")
     return p.stdout
@@ -65,7 +68,10 @@ def compress(kind, data):
     if kind == "lz4":
         return lz4(True, data)
     if kind == "zstd":
-        import zstandard
+        try:
+            import zstandard
+        except ImportError:
+            raise SystemExit("python module zstandard is missing; run: pip install zstandard")
         return zstandard.ZstdCompressor(level=12, threads=-1).compress(data)
     raise SystemExit(f"unknown compression {kind}")
 
@@ -216,6 +222,7 @@ on property:recovery.service=1
     print(f"ramdisk: {len(rd.entries)} entries, {len(cpio)} bytes raw, {len(compressed)} compressed")
     image = stock.build(compressed)
     out = vb_mod.footed(image, "vendor_boot", len(stock_bytes))
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "wb") as f:
         f.write(out)
     print(f"wrote {a.out}: {len(out)} bytes, sha256 {hashlib.sha256(out).hexdigest()}")

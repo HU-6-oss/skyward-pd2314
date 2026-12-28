@@ -2,7 +2,7 @@
 #
 # 与其它机型的关键差别：这台机器没有 recovery 分区。
 # 原厂 recovery 的 ramdisk 是 vendor_boot 里唯一的一段（fragment type = recovery），
-# 所以"刷 recovery"实际是刷 vendor_boot。见 docs/PD2314-移植笔记.md。
+# 所以"刷 recovery"实际是刷 vendor_boot。见 docs/PD2314-iQOO-Z8.md。
 
 [device]
 codename = "pd2314"
