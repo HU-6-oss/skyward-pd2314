@@ -21,8 +21,7 @@
 
 - 开机 / 显示（MTK DRM，DSI）/ 触摸（`vivo_ts`）/ 滚动与惯性
 - data 解密（Trustonic TEE → keymint → gatekeeper，顺序见下节）
-- WLAN：扫描、连接（芯片固件经 `conninfra_loader` 加载）
-  - 合并上游 0.6.1 后，跨重启保留网络改走上游的 `/metadata/skyward/networks.json`；原先写在 `/mnt/vendor/persist/skyward-wlan` 的本分支实现已移除，新路径在这台机器上**还没有实测**
+- WLAN：扫描、连接（芯片固件经 `conninfra_loader` 加载）；跨重启保留走 `/metadata/skyward/networks.json`（这条路径还没有实测）
 - MTP（`/sdcard` 直接可写）、adb
 - fastbootd：`fastboot devices` / `getvar` / `flash vendor_boot_a`（128 MB，约 14 MB/s）/ `reboot recovery`
 - 从 fastboot 回恢复模式时自动解密 data
@@ -114,8 +113,6 @@ fastboot flash vendor_boot_a /path/to/vendor_boot_stock.img
 ## 已知问题
 
 - 截图还没验证：recovery 里没有 surfaceflinger，`adb exec-out screencap -p` 拿到的是空文件；Skyward 自己的截图键也还没试过。
-- 上游 Skyward 其余功能（双系统、直接刷 super 与其中的逻辑分区、在线更新、备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery）在这台机器上都还没有逐项验证。
 - 振动走 LED class（`/sys/class/leds/vibrator`），这台的七个输入设备 `capabilities/ff` 全是 0；强度通过给该 LED 的 `gain` 写档位实现，滑条按 0.05 步进触发。
 - 状态栏温度和网络速度是上下两行（照原厂排版），`A` 槽位徽标是深色底。
-- 刷 super 里的逻辑分区仍建议用 Skyward 自己的安装页，而不是 fastbootd。
 - 每次重启后电脑要物理重插数据线才枚举设备（系统 / Skyward / fastbootd 都一样，只显示充电）。
