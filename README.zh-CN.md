@@ -30,9 +30,11 @@ Skyward 是使用 Rust 编写的 recovery，从零开始编写。
 | WLAN | 扫描、连接，芯片固件和原厂一样经 `conninfra_loader` 加载 |
 | 连接电脑 | MTP 直通 `/sdcard`，adb 是免授权的 root shell |
 | fastbootd | `getvar`、刷 `vendor_boot_a`、`reboot recovery`（bootloader 自己的 fastboot 在这台机器上什么都写不了） |
+| 系统更新 | 安装页选 vivo 全量包，按官方逻辑写入另一槽；升级/平刷保留数据、降级清数据；自动把 Skyward 注入新版原厂 `vendor_boot`（Android 14 与 15 都验证过） |
+| 振动 | 强度可调（`/sys/class/leds/vibrator` 的 gain），滑条拖动和点按都有反馈 |
 | 重启页 | 不列 EDL——联发科没有高通那个 9008 |
 
-上游 Skyward 其余的功能——双系统、安装页刷机（super 与其中的逻辑分区）、在线更新、
+上游 Skyward 其余的功能——双系统、直接刷 super 与其中的逻辑分区、在线更新、
 备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery——**在这台机器上还没有逐项验证**。
 它们和上面这些共用同一套界面与文件系统代码，能不能跑通要一件件试；试过的结果会补进这张表
 和 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
@@ -46,7 +48,7 @@ WLAN 密码的跨重启保留改用了上游的 `/metadata/skyward/networks.json
 
 | 机型 | 代号 | 测试的系统版本 |
 | --- | --- | --- |
-| iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1（Android 14） |
+| iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1（Android 14）<br>PD2314C_A_15.2.18.0 / 15.2.19.1.W10（Android 15） |
 
 iQOO Z8 是这条分支的来源：data 分区在 recovery 里能解开，屏幕锁由 Trustonic 的 TEE 校验，而不是 AOSP 那套软件实现。这台联发科机器没有自己的 recovery 分区、把 recovery 的 ramdisk 放在 `vendor_boot` 里，为它做的改动记在 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md)。
 
@@ -61,9 +63,15 @@ fastboot flash vendor_boot_a out/skyward-pd2314.img
 fastboot reboot
 ```
 
-之后连接 WLAN，就可以在“设置”的“Skyward 更新”页面更新到最新版本，也可以在 Skyward 自己的“安装”页面安装解压出来的新版镜像。打开 **自动重新刷入 Skyward** 之后，系统更新或者刷机包覆盖 vendor_boot 的时候，Skyward 会重新刷回这个分区。
+之后连接 WLAN，就可以在“设置”的“Skyward 更新”页面更新到最新版本，也可以在 Skyward 自己的“安装”页面安装解压出来的新版镜像。系统更新覆盖 `vendor_boot` 时，Skyward 会以新版原厂 `vendor_boot` 为底把自己的 ramdisk 注入进去（包括删掉 `vr.ko` 探针、补齐 Android 15 的 gatekeeper 适配），而不是把旧镜像整份写回，所以跨 Android 大版本后新槽仍能进 Skyward。要实现双槽同步（旧槽保持最新、可回退），见下面的说明。
 
 Skyward 中的 adb 是 root shell，手机上无需授权：手机处于 recovery 的时候，任何人拿到手机和数据线都能访问其中的存储。在“设置”中关闭 **adb 调试** 之后，adb 不再开启，重新启动后仍然保持关闭，直到再次开启；`adb sideload`、文件传输和 fastboot 在关闭之后照常使用。
+
+## 系统更新与双槽同步
+
+升级/平刷（同版本重装）保留数据，降级才清数据。安装引擎写入新版原厂 `vendor_boot` 后，Skyward 会把自身注入其中；默认不刷写改过的 lk，也不清 `seccfg`（清了会回锁不开机）。
+
+Skyward 只写另一槽，升级后旧槽仍是旧版本且会被 bootloader 标成不可启动；原厂 vota 无法从 Skyward 触发。已验证的双槽同步做法：新槽启动成功后，再进入一次 Skyward，选同一个更新包平刷到旧槽（同版本保留数据，并自动注入旧槽的 `vendor_boot`），重启验证旧槽能开机即可。完整步骤与注意事项见 [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md) 的“系统更新与双槽同步”一节。
 
 ## 双系统的工作方式
 

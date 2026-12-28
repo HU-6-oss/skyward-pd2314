@@ -30,10 +30,12 @@ This branch is only for the iQOO Z8. What follows was **tried on the phone**:
 | Wi-Fi | Scan and join, the chip's firmware brought up through `conninfra_loader` as on stock |
 | The computer | MTP over `/sdcard`, and adb as a root shell that asks nothing |
 | fastbootd | `getvar`, flashing `vendor_boot_a`, `reboot recovery` (the bootloader's own fastboot writes nothing on this phone) |
+| System updates | A vivo full package from the Install page is written to the other slot the way vivo's recovery does; upgrades and reinstalls keep data, downgrades wipe; Skyward is injected into the new stock `vendor_boot` (tried on Android 14 and 15) |
+| Vibration | Strength adjustable through the LED `gain`; slider drags and taps both give feedback |
 | The restart page | No EDL entry -- a MediaTek phone has no 9008 |
 
-The rest of what Skyward does -- a second system, installing from the Install page
-(super and its logical partitions), updates over Wi-Fi, backup and restore, the
+The rest of what Skyward does -- a second system, flashing super and its logical
+partitions directly, updates over Wi-Fi, backup and restore, the
 built-in file manager, the terminal, wiping, replacing the stock recovery -- has
 **not been tried one by one on this phone**.  It shares the same UI and filesystem
 code as the list above, so whether it runs here is a matter of trying it; what is
@@ -50,7 +52,7 @@ this phone yet.
 
 | Device | Codename | Tested system version |
 | --- | --- | --- |
-| iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1 (Android 14) |
+| iQOO Z8 | `pd2314` | PD2314_A_14.1.16.0.W10.V000L1 (Android 14)<br>PD2314C_A_15.2.18.0 / 15.2.19.1.W10 (Android 15) |
 
 The iQOO Z8 is where this branch comes from: its data partition opens in
 recovery, and the screen lock is checked by the Trustonic TEE rather than
@@ -76,13 +78,32 @@ fastboot reboot
 
 Afterwards Skyward updates itself over Wi-Fi from its newest release, on the
 Skyward update page in Settings; a newer image, unzipped, also installs from its own
-Install page. With **Flash Skyward again** on, a system update or zip that writes
-over `vendor_boot` gets Skyward back in it.
+Install page. When a system update writes `vendor_boot`, Skyward lays its own
+ramdisk into the new stock image (dropping the `vr.ko` probe and carrying the
+Android 15 gatekeeper fix) instead of writing the old image back, so the new slot
+still enters Skyward across an Android version change. To sync both slots (the old
+slot at the same version, bootable again), see below.
 
 adb in Skyward is a root shell that needs no authorization on the phone: anyone
 with the phone and a cable can reach its storage while it is in recovery. **adb
 debugging** in Settings turns it off, and it stays off across restarts until it is
 turned on again; `adb sideload`, file transfer and fastboot work either way.
+
+## System updates and syncing both slots
+
+Upgrades and reinstalls of the same version keep user data; only downgrades wipe.
+After the engine writes the new stock `vendor_boot`, Skyward injects itself into
+it. By default the modified `lk` is left alone, and `seccfg` is not cleared
+(clearing it locks the bootloader and the phone will not start).
+
+Skyward only writes the other slot, so after an upgrade the old slot still holds
+the old version and is marked unbootable by the bootloader; vivo's stock vota sync
+cannot be triggered from Skyward. The verified way to sync both slots: once the new
+slot has booted successfully, enter Skyward again and flash the same update package
+to the old slot (same version, data kept, Skyward injected into the old slot's
+`vendor_boot`), then reboot and check the old slot starts. The full steps and
+caveats are in [docs/PD2314-iQOO-Z8.md](docs/PD2314-iQOO-Z8.md) (section
+"系统更新（vivo 全量包）与双槽同步").
 
 ## How dual boot works
 

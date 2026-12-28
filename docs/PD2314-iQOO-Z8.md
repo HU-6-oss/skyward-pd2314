@@ -7,7 +7,7 @@
 | 机型 | iQOO Z8（vivo PD2314 / V2314A），2023 年，天玑 8200（MT6895） |
 | 屏幕 | 1080 × 2388，480 dpi，圆角 88px |
 | 分区 | A/B，**没有 recovery 分区**：原厂 recovery 的 ramdisk 在 `vendor_boot` 里 |
-| 系统 | OriginOS 4 / Android 14（`PD2314_A_14.1.16.0.W10.V000L1`） |
+| 系统 | Android 14（`PD2314_A_14.1.16.0.W10.V000L1`）与 Android 15（`PD2314C_A_15.2.18.0` / `15.2.19.1`） |
 
 ## 和一般机型不同的地方
 
@@ -26,6 +26,9 @@
 - MTP（`/sdcard` 直接可写）、adb
 - fastbootd：`fastboot devices` / `getvar` / `flash vendor_boot_a`（128 MB，约 14 MB/s）/ `reboot recovery`
 - 从 fastboot 回恢复模式时自动解密 data
+- 系统更新：安装页选 vivo 全量包（如 `15.2.19.1.zip`）按官方逻辑写入非活动槽；升级/同版本平刷保留数据，降级清数据；安装后自动把 Skyward 注入新版原厂 `vendor_boot`（见下文）
+- Android 15 解密：新版 `vendor_boot` 里 gatekeeper 的适配（缺 `libSoftGatekeeper.so` 时用 `libMcGatekeeper.so` 补建，`prop.default` 写 `ro.hardware.gatekeeper=trustonic`；恢复环境用 Android 14 的 `libhardware.so`）
+- 振动：强度可调（LED 通道写 gain），滑条拖动和点按都有反馈
 - 重启页不列 EDL（[device] edl = false；联发科没有高通那个 9008）
 
 ## 解密 data 实际需要补的三件事
@@ -78,6 +81,28 @@ fastboot reboot
 
 刷完**要重启两次**新镜像才生效：第一次仍然跑旧的那份 ramdisk（实测，两次都是一样的现象）。
 
+## 系统更新（vivo 全量包）与双槽同步
+
+安装页选手机里的 vivo 全量更新包（zip），Skyward 按 vivo 官方恢复的逻辑调用 `update_engine_sideload`：
+
+- 主 payload 和 `oem_zip/` 里的 OEM / VGC / dyn 子包一起交给引擎，安装后跑 dyn 子包（会先在 `/data/vivo-common/dyn/system_dyn.img` 预置文件再运行）；
+- **数据策略**：升级或同版本平刷**保留数据**（清掉引擎写进 misc 的 BCB wipe）；降级才清数据；
+- **lk 保护**：本机 lk 是改过的，引擎对 `lk_a`/`lk_b` 的写入被重定向到临时 loop 设备，默认不碰真实 lk。安装页两个独立开关：「刷写 lk」（可选自定义 `lk.img`，否则用包内原厂 lk）和「清除 seccfg 分区」（**会回锁、导致不开机**；救回见 2026-12-26 记录里的 `veify unlock`）；「去除 vr.ko 探针」默认开；
+- **自动注入 Skyward**：引擎写入新版原厂 `vendor_boot` 后，不是把旧镜像整份写回，而是以新原厂镜像为底，把 Skyward 的 ramdisk 内容注入进去（`system/bin/recovery`、`skyward/*`、init.rc 追加段、manifest 的 supplicant HAL、`prop.default`、gatekeeper 库、`task_profiles`），删掉 `vr.ko` 探针，zstd 重压后补未签名 AVB footer 写回目标槽并回读校验。所以跨 Android 大版本后新槽依然能进 Skyward；
+- 15 的 gatekeeper 适配见上文；Skyward 启动时按已安装系统的属性补设 `ro.hardware.gatekeeper`（Android 15 为 `trustonic`），14/15 都能自动解密。
+
+### 双槽同步
+
+Skyward 从活动槽升级后，新系统在另一槽，**旧槽仍是旧版本**，并且会被 bootloader 标成 unbootable（`bootctl is-slot-bootable` 失败），进不去也回退不了。原厂的双槽同步（vota）没法借用：`/data/vivo-common/vota` 下只有空 `device/`，`vota_client` 只是读写 DOTA 信息的小工具，没有服务入口；`com.vivo.cota` 是下载校验后调官方 recovery，不会在系统内平刷旧槽。Skyward 本身只存在于 `vendor_boot` 的恢复 ramdisk，正常开机进 Android 不会执行它，所以做不到“系统内自动再装一次”。
+
+已验证的做法是**在第二个槽启动成功后，再进一次 Skyward，把同一个包平刷到旧槽**：
+
+1. 给新版本打一份同基座的 Skyward 镜像：从更新包里解出原厂 `vendor_boot.img`，按上面「刷入」两步打包（`pack_pd2314.py --stock <vendor_boot.img> --usb --out out/stage.img` → `strip_probe.py out/stage.img out/skyward-pd2314-15.img`），刷进新槽的 `vendor_boot_b`（fastbootd 或 root dd）。新槽的 `vendor_boot` 若还是原厂签名版，先做这一步。
+2. 重启进 Skyward（在新槽），选手机上同一个更新包安装到旧槽。同版本属平刷：数据保留，引擎写完后自动把 Skyward 注入旧槽的 `vendor_boot_a`。安装页选项保持默认（刷写 lk 关、清除 seccfg 关、去探针开）。
+3. 重启验证旧槽能正常开机。此时两槽系统与 `vendor_boot` 一致，旧槽恢复 bootable/successful，之后 OTA 回到“装到非活动槽”的常规循环。
+
+说明：重启后电脑要重插数据线才会识别（系统/Skyward/fastbootd 都一样）；这一步在 15.2.19.1 上实测通过（B 槽已是 15.2.19.1 后用同一包平刷 A 槽）。
+
 ## 回滚
 
 原厂 `vendor_boot` 备份在电脑上（本仓库不含镜像）。回滚同样通过 fastbootd：
@@ -89,7 +114,8 @@ fastboot flash vendor_boot_a /path/to/vendor_boot_stock.img
 ## 已知问题
 
 - 截图还没验证：recovery 里没有 surfaceflinger，`adb exec-out screencap -p` 拿到的是空文件；Skyward 自己的截图键也还没试过。
-- 上游 Skyward 其余功能（双系统、安装页刷机、在线更新、备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery）在这台机器上都还没有逐项验证。
-- 振动只能走 LED class（`/sys/class/leds/vibrator`），这台的七个输入设备 `capabilities/ff` 全是 0。
+- 上游 Skyward 其余功能（双系统、直接刷 super 与其中的逻辑分区、在线更新、备份与恢复、内置文件管理、终端、清空数据、替换原厂 recovery）在这台机器上都还没有逐项验证。
+- 振动走 LED class（`/sys/class/leds/vibrator`），这台的七个输入设备 `capabilities/ff` 全是 0；强度通过给该 LED 的 `gain` 写档位实现，滑条按 0.05 步进触发。
 - 状态栏温度和网络速度是上下两行（照原厂排版），`A` 槽位徽标是深色底。
 - 刷 super 里的逻辑分区仍建议用 Skyward 自己的安装页，而不是 fastbootd。
+- 每次重启后电脑要物理重插数据线才枚举设备（系统 / Skyward / fastbootd 都一样，只显示充电）。
